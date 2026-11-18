@@ -1,0 +1,73 @@
+<launch>
+    <node pkg="hybnetic_bringup" exec="sim_coil" name="sim_coil" output="screen" />
+    <let name="description_pkg_share"
+         value="$(find-pkg-share hybnetic_description)" />
+    <let name="bringup_pkg_share"
+         value="$(find-pkg-share hybnetic_bringup)" />
+    <let name="urdf_xacro_file" 
+         value="$(var description_pkg_share)/urdf/REGO_KR210_r2700.gazebo.urdf.xacro" />
+    <let name="rviz_config_path" 
+        value="$(var bringup_pkg_share)/rviz/gazebo_bringup.rviz" />
+    <let name="robot_description_urdf"
+         value="$(command 'xacro $(var urdf_xacro_file)')" />
+
+    <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py" >
+        <arg name="gui" value="false"/>
+        <arg name="gz_args" value="empty.sdf -r --headless-rendering -s" />
+    </include>
+
+<!-- 
+    <include file="$(find-pkg-share ros_gz_sim)/launch/gz_sim.launch.py" >
+        <arg name="gz_args" value="empty.sdf -r dashdashrender-engine ogre" />
+    </include> -->
+
+    <node pkg="ros_gz_sim" exec="create"
+      args="-name HybNetic -string $(var robot_description_urdf)"
+      output="screen" />
+
+    <node pkg="robot_state_publisher" exec="robot_state_publisher" name="robot_state_publisher" >
+        <param name="robot_description"
+               value="$(command 'xacro $(var urdf_xacro_file)')" />
+    </node>
+    <node pkg="ros_gz_bridge" exec="parameter_bridge">
+     <param name="config_file" value="$(find-pkg-share hybnetic_bringup)/config/gazebo_bridge.yaml"/>
+    </node>
+
+
+     <!-- <node pkg="command_publishers" exec="magnetic_inputs_publisher" name="magnetic_inputs_publisher" >
+     </node> -->
+
+     <!-- field_position is now published by the control panel GUI -->
+
+     <node pkg="hybnetic_control_panel" exec="control_panel" name="control_panel" output="screen" />
+
+     <node pkg="rviz2" exec="rviz2" output="screen" args="-d $(var rviz_config_path)" >
+     </node>
+
+     <node pkg="hybnetic_visualization" exec="field_visualizer" name="field_visualizer">
+     </node>
+
+     <node pkg="field_model" exec="forward_field_mapping" name="forward_field_mapping">
+     </node>
+
+     <node pkg="field_model" exec="control_mode" name="control_mode">
+       <param name="hardware_mode" value="false"/>
+       <param name="mode" value="off"/>
+     </node>
+
+
+
+    <node pkg="controller_manager"
+          exec="spawner"
+          args="joint_state_broadcaster --controller-manager /controller_manager"
+          output="screen"
+    />
+
+    <node pkg="controller_manager"
+          exec="spawner"
+          args="arm_controller --controller-manager /controller_manager"
+          output="screen"
+    />
+
+
+</launch>

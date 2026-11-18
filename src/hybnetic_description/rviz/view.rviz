@@ -1,0 +1,8 @@
+Fixed Frame=base_footprint
+[Displays]
+  [RobotModel]
+    Class=rviz_default_plugins/RobotModel
+    Description Source=Topic
+    Robot Description Topic=robot_description
+    Name=RobotModel
+    Enabled=true

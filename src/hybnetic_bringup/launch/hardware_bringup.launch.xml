@@ -1,0 +1,59 @@
+<launch>
+    <let name="description_pkg_share"
+         value="$(find-pkg-share hybnetic_description)" />
+    <let name="bringup_pkg_share"
+         value="$(find-pkg-share hybnetic_bringup)" />
+    <let name="urdf_xacro_file"
+         value="$(var description_pkg_share)/urdf/REGO_KR210_r2700.gazebo.urdf.xacro" />
+    <let name="rviz_config_path"
+         value="$(var bringup_pkg_share)/rviz/gazebo_bringup.rviz" />
+
+    <!-- CAN interface args -->
+    <arg name="channel"     default="can0"/>
+    <arg name="node_ids"    default="[2, 3, 4, 5]"/>
+    <arg name="joint_names" default="['joint1','joint2','joint3','joint4']"/>
+    <arg name="gear_ratio"  default="15.0"/>
+
+    <!-- Robot state publisher: use_gazebo:=false → no Gazebo plugins, RViz only -->
+    <node pkg="robot_state_publisher" exec="robot_state_publisher" name="robot_state_publisher">
+        <param name="robot_description"
+               value="$(command 'xacro $(var urdf_xacro_file) use_gazebo:=false')" />
+    </node>
+
+    <!-- Real motor driver -->
+    <node pkg="hardware_control" exec="el6_canopen_node" name="el6_canopen" output="screen">
+        <param name="channel"      value="$(var channel)"/>
+        <param name="node_ids"     value="$(var node_ids)"/>
+        <param name="joint_names"  value="$(var joint_names)"/>
+        <param name="gear_ratio"   value="$(var gear_ratio)"/>
+        <param name="dir_signs"    value="[1, 1, -1, -1]"/>
+        <param name="dump_pdo_maps"       value="true"/>
+        <param name="pdo_warn_only_check" value="true"/>
+        <param name="safe_on_shutdown"    value="true"/>
+    </node>
+
+    <!-- Bridge: /el6_canopen/joint_states -> /joint_states (remapped for field model + RViz) -->
+    <node pkg="hardware_control" exec="hardware_bridge" name="hardware_bridge" output="screen"/>
+
+    <!-- Forward field mapping: reads /joint_states, computes actual field -->
+    <node pkg="field_model" exec="forward_field_mapping" name="forward_field_mapping" output="screen"/>
+
+    <!-- Control mode: field/force/rotating control, starts inactive -->
+    <node pkg="field_model" exec="control_mode" name="control_mode" output="screen">
+        <param name="hardware_mode" value="true"/>
+        <param name="mode" value="off"/>
+    </node>
+
+    <!-- Field visualization markers in RViz -->
+    <node pkg="hybnetic_visualization" exec="field_visualizer" name="field_visualizer" output="screen"/>
+
+    <!-- Control panel in hardware mode -->
+    <node pkg="hybnetic_control_panel" exec="control_panel" name="control_panel" output="screen">
+        <param name="hardware_mode" value="true"/>
+    </node>
+
+    <!-- RViz -->
+    <node pkg="rviz2" exec="rviz2" name="rviz2" output="screen"
+          args="-d $(var rviz_config_path)"/>
+
+</launch>

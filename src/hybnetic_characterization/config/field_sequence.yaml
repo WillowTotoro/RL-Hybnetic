@@ -1,0 +1,28 @@
+field_sequence:
+  ros__parameters:
+    # Both tests use 0 -> level 1 -> level 2 -> 0, vector values in mT.
+    sequence: both  # step, ramp, both
+    level_1_mT: [30.0, 0.0, 0.0]
+    level_2_mT: [0.0, -15.0, 0.0]
+    position_mm: [0.0, 0.0, 0.0]  # sensor location in workspace/T-frame
+    initial_hold_s: 5.0
+    step_hold_s: 10.0
+    ramp_duration_s: 10.0  # duration of EACH linear leg
+    ramp_hold_s: 2.5  # hold each nonzero ramp endpoint; 0 disables these holds
+    final_hold_s: 5.0
+    repeats: 1
+    command_rate_hz: 20.0
+    log_rate_hz: 50.0
+    feedback_timeout_s: 1.0
+    sensor_timeout_s: 0.2
+    sensor_source: serial  # serial, topic, none (sensor-free simulation)
+    sensor_port: /dev/ttyACM0
+    sensor_topic: /hybnetic/field_sensor
+    sensor_topic_units: mT  # Vector3 topic only; serial always reports mT
+    # Row-major axis mapping: workspace [Bx, By, Bz] = [-sensor Bz, sensor Bx, sensor By].
+    sensor_rotation: [0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    sensor_offset_mT: [0.0, 0.0, 0.0]
+    sensor_scale: [1.0, 1.0, 1.145]  # sensor Z maps to workspace -X; apply known X correction
+    manage_coil: true  # enable/disable real coil when hardware_mode=true
+    output_dir: measurements/field_sequences
+    label: field_response

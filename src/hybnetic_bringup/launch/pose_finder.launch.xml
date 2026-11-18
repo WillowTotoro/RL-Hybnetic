@@ -1,0 +1,23 @@
+<launch>
+    <let name="description_pkg_share"
+         value="$(find-pkg-share hybnetic_description)" />
+    <let name="bringup_pkg_share"
+         value="$(find-pkg-share hybnetic_bringup)" />
+    <let name="urdf_xacro_file"
+         value="$(var description_pkg_share)/urdf/REGO_KR210_r2700.gazebo.urdf.xacro" />
+    <let name="rviz_config_path"
+         value="$(var bringup_pkg_share)/rviz/gazebo_bringup.rviz" />
+
+    <!-- Publish the robot model so RViz can display it -->
+    <node pkg="robot_state_publisher" exec="robot_state_publisher">
+        <param name="robot_description"
+               value="$(command 'xacro $(var urdf_xacro_file)')" />
+    </node>
+
+    <!-- GUI sliders for every joint — drag to find your pose -->
+    <node pkg="joint_state_publisher_gui" exec="joint_state_publisher_gui" />
+
+    <!-- RViz to see the result -->
+    <node pkg="rviz2" exec="rviz2" args="-d $(var rviz_config_path)" />
+
+</launch>
