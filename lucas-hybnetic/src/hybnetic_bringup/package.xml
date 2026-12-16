@@ -25,6 +25,7 @@
   <exec_depend>hybnetic_interfaces</exec_depend>
   <exec_depend>field_model</exec_depend>
   <exec_depend>hybnetic_visualization</exec_depend>
+  <exec_depend>hybnetic_policy_control</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
