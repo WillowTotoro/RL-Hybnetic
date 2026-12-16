@@ -80,6 +80,27 @@ What this tells us about the real hardware:
 - Starting the magnets from an arbitrary angle can snap the tip sideways and jam it in
   the bore. `BranchSteering.reset_sim()` first aligns the field with the trunk.
 
+## Status of the silicone phantom (2026-12-16)
+
+The default config now models Willow's bench phantom. It has two Y-junctions in series,
+traced from a photo, with a 5 mm bore and 8 mm outer diameter. The tip is a 4×5 mm
+magnet on a string. The rigid single Y from the first version is kept as the
+`simple_y` preset.
+
+**What works**
+- The magnets alone pull the magnet down the trunk to junction 1.
+- The background-subtraction tracker follows the bare magnet to within about 0.5 mm.
+
+**What does not work yet**
+- Branch choice at junction 1 is not controlled. The magnet sometimes enters the
+  commanded branch, sometimes the other one, and sometimes stalls at the crotch.
+- Small changes flip the outcome, including a different lighting level seen by the
+  tracker. A 5 mm magnet in a 5 mm bore has almost no room to turn, so the junction
+  sits at the edge of what the field can do at this plate position.
+- Measuring the plate position under the head is the next input needed.
+- The `simple_y` preset no longer reproduces the earlier run since the controller
+  changed. The first PR commit (`462e9dc`) is the reference for that demo.
+
 ## Open items before trusting it against hardware
 
 - `ANGLE_SIGN` / `ANGLE_OFFSET_DEG` in `multipole_model.py` are still placeholders. The

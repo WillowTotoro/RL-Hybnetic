@@ -152,6 +152,11 @@ class Phantom:
         i = int(np.argmin(dist))
         return float(arc[i] + t[i] * np.linalg.norm(ab[i])), float(dist[i])
 
+    def nearest_tube(self, p):
+        """Name of the tube whose centreline is closest to p."""
+        p = np.asarray(p, float)[None]
+        return min(self.tubes, key=lambda t: self._dist_to_polyline(p, self.tubes[t])[0])
+
     def in_tube(self, p, tube, depth=0.0):
         """True if p lies in the bore of `tube`, at least `depth` past its start."""
         line = self.tubes[tube]

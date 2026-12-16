@@ -17,6 +17,7 @@ import math
 import time
 
 import cv2
+import mujoco
 import numpy as np
 
 from .controller import RouteSteering
@@ -58,7 +59,9 @@ def _overlay(frame, sim, steer, pose, command, cal):
                             tipLength=0.3)
     st = sim.tip_state()
     b_mt = np.linalg.norm(st.field) * 1e3
-    lines = [f'command: "{command}"', f't = {sim.time:5.1f} s   |B| = {b_mt:4.1f} mT',
+    tube = steer.phantom.nearest_tube(st.position)
+    lines = [f'command: "{command}"  ->  route: {steer.route}',
+             f't = {sim.time:5.1f} s   |B| = {b_mt:4.1f} mT   magnet now in tube: {tube}',
              'green: tracked magnet   cyan: desired heading' if pose is not None else 'TIP LOST']
     for i, t in enumerate(lines):
         cv2.putText(img, t, (12, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
@@ -83,7 +86,8 @@ def _overlay(frame, sim, steer, pose, command, cal):
 
 
 def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=None,
-        control_hz=25.0, video_every=2, verbose=True, linger=2.0):
+        control_hz=25.0, video_every=2, verbose=True, linger=2.0, side_view=True,
+        follow_zoom=0.8):
     """Run one episode; stops `linger` seconds after the tip is 15 mm into the target outlet tube."""
     sim = YTubeSim(cfg)
     steer = RouteSteering(sim)
@@ -116,8 +120,19 @@ def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=Non
             sim.set_magnet_targets(steer.act(pose, sim.magnet_angles, sim.moment))
         # Tip lost: hold the last magnet command (as the hardware tip controller does).
         if out and k % video_every == 0:
-            frames.append(_overlay(frame if frame is not None else sim.render(),
-                                   sim, steer, pose, command, cal))
+            top = _overlay(frame if frame is not None else sim.render(), sim, steer, pose, command, cal)
+            if side_view:
+                # Oblique camera that drifts with the magnet (halfway between the phantom
+                # centre and the magnet) so the 3D tube and the magnet both stay in view.
+                cid = sim.model.camera('side').id
+                look = 0.5 * sim.info["side_target"] + 0.5 * sim.tip_state().position
+                sim.model.cam_pos[cid] = look + follow_zoom * sim.info['side_offset']
+                mujoco.mj_camlight(sim.model, sim.data)
+                side = sim.render('side', top.shape[1], top.shape[0])
+                cv2.putText(side, '3D view', (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 1,
+                            cv2.LINE_AA)
+                top = np.hstack([side, top])
+            frames.append(top)
         sim.step(dt)
         st = sim.tip_state()
         if result is None and steer.outlet_reached(st.position):
@@ -155,9 +170,12 @@ def main():
     ap.add_argument('--config', default=None)
     ap.add_argument('--preset', default=None, help='name of a [presets.*] table in the config')
     ap.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE')
+    ap.add_argument('--linger', type=float, default=2.0,
+                    help='seconds to keep running after the outlet is reached')
+    ap.add_argument('--no-side-view', action='store_true', help='video shows only the camera view')
     a = ap.parse_args()
     cfg = apply_overrides(load_config(a.config), a.preset, a.set)
-    run(a.command, a.pose, a.seconds, a.out, cfg)
+    run(a.command, a.pose, a.seconds, a.out, cfg, linger=a.linger, side_view=not a.no_side_view)
 
 
 if __name__ == '__main__':

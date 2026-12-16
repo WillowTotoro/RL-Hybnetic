@@ -94,6 +94,15 @@ def build_model(cfg):
     fovy_m = cam_rows / (cam['px_per_mm'] * 1000.0)
     cam_pos = np.asarray(cam['centre'], float) + np.array([0.0, cam['distance'], 0.0])
     gx, gy, gz = cfg['sim']['gravity']
+    # Oblique 3D view for videos: looks at side_cam.target from side_cam.offset.
+    side_cam = cfg.get('side_camera', {'target': [0.0, 0.0, -0.01], 'offset': [-0.16, 0.22, -0.26], 'fovy': 32})
+    tgt = np.asarray(side_cam['target'], float)
+    side_pos = tgt + np.asarray(side_cam['offset'], float)
+    zc = (side_pos - tgt) / np.linalg.norm(side_pos - tgt)
+    xc = np.cross([0.0, 1.0, 0.0], zc)
+    xc /= np.linalg.norm(xc)
+    yc = np.cross(zc, xc)
+    side_xy = ' '.join(f'{v:.5f}' for v in np.concatenate([xc, yc]))
     xml = f"""
 <mujoco model="hybnetic_ytube">
   <compiler autolimits="true"/>
@@ -102,7 +111,7 @@ def build_model(cfg):
   <size memory="64M"/>
   <visual>
     <global offwidth="{max(cam['width'], 1280)}" offheight="{max(cam['height'], 720)}"/>
-    <headlight ambient="0.55 0.55 0.55" diffuse="0.45 0.45 0.45" specular="0 0 0"/>
+    <headlight ambient="0.5 0.5 0.5" diffuse="0.4 0.4 0.4" specular="0 0 0"/>
     <quality shadowsize="0"/>
   </visual>
   <default>
@@ -118,6 +127,8 @@ def build_model(cfg):
     <camera name="tracker" mode="fixed" pos="{cam_pos[0]} {cam_pos[1]} {cam_pos[2]}"
             xyaxes="0 0 -1 -1 0 0" projection="orthographic" fovy="{fovy_m}"/>
     <camera name="overview" pos="0 1.25 0" xyaxes="0 0 -1 -1 0 0" fovy="36"/>
+    <camera name="side" pos="{side_pos[0]} {side_pos[1]} {side_pos[2]}" xyaxes="{side_xy}" fovy="{side_cam['fovy']}"/>
+    <light name="key" pos="0.3 0.6 -0.4" dir="-0.3 -0.6 0.4" directional="true" diffuse="0.2 0.2 0.2" castshadow="false"/>
     {plate_xml}
     {tile_xml}
     {mags}
@@ -156,5 +167,6 @@ def build_model(cfg):
                   density=tip['magnet_density'], contype=2, conaffinity=1, friction=fric, **kw)
     last.add_site(name='tip_magnet', pos=[mag_c, 0, 0], size=[0.0005, 0, 0], group=4)
     model = spec.compile()
-    info = {'n_tiles': len(centres), 'phantom': phantom, 'fovy_m': fovy_m}
+    info = {'n_tiles': len(centres), 'phantom': phantom, 'fovy_m': fovy_m,
+            'side_target': tgt, 'side_offset': side_pos - tgt}
     return model, info
