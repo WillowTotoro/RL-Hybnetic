@@ -1,12 +1,13 @@
-"""Run one language-commanded Y-tube navigation episode and optionally record a video.
+"""Run one language-commanded navigation episode and optionally record a video.
 
     MUJOCO_GL=egl python -m hybnetic_sim.demo --command "go left" --out left.mp4
-    python -m hybnetic_sim.demo --command "take the right branch" --pose truth
-    python -m hybnetic_sim.demo --preset wide_45 --set tube.inner_radius=0.0035
+    python -m hybnetic_sim.demo --command "right then left" --pose truth
+    python -m hybnetic_sim.demo --preset wet --set phantom.inner_radius=0.003
 
---pose camera (default) closes the loop on the tip pose detected in the rendered
-camera frame by the repository's own tip tracker; --pose truth uses the simulator's
-ground truth instead.
+--pose camera (default) closes the loop on the tip position found in the rendered
+camera frame: background subtraction for a bare magnet, or the repository's own
+tip tracker when the tip carries a dark sleeve and red marker (preset marked_tip).
+--pose truth uses the simulator's ground truth instead.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import time
 import cv2
 import numpy as np
 
-from .controller import BranchSteering
+from .controller import RouteSteering
 from .sim import YTubeSim, load_config
 
 
@@ -36,17 +37,6 @@ def apply_overrides(cfg, preset=None, sets=()):
     return cfg
 
 
-def branch_reached(steer, tip_xz, depth=0.015):
-    """Name of the branch the tip is at least `depth` into, else None."""
-    p = np.array([tip_xz[0], 0.0, tip_xz[1]]) - steer.junction
-    for name, d in steer.branches.items():
-        along = float(np.dot(p, d))
-        across = float(np.linalg.norm(p - along * d))
-        if along > depth and across < 0.006:
-            return name
-    return None
-
-
 def _overlay(frame, sim, steer, pose, command, cal):
     img = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
     s = cal['px_per_mm'] * 1000.0
@@ -58,14 +48,18 @@ def _overlay(frame, sim, steer, pose, command, cal):
         x, z, a = pose
         tip = px(x, z)
         L = 0.012
-        cv2.arrowedLine(img, tip, px(x + L * math.sin(a), z + L * math.cos(a)),
-                        (40, 200, 40), 2, tipLength=0.3)
-        h = steer.desired_heading((x, z))
-        cv2.arrowedLine(img, tip, px(x + L * h[0], z + L * h[2]), (230, 200, 0), 2, tipLength=0.3)
+        cv2.circle(img, tip, 7, (40, 200, 40), 2)
+        if a is not None:
+            cv2.arrowedLine(img, tip, px(x + L * math.sin(a), z + L * math.cos(a)),
+                            (40, 200, 40), 2, tipLength=0.3)
+        if steer.route is not None:
+            _, h = steer.phantom.point_at(steer.route, steer.s + steer.gains.lookahead)
+            cv2.arrowedLine(img, tip, px(x + L * h[0], z + L * h[2]), (230, 200, 0), 2,
+                            tipLength=0.3)
     st = sim.tip_state()
     b_mt = np.linalg.norm(st.field) * 1e3
     lines = [f'command: "{command}"', f't = {sim.time:5.1f} s   |B| = {b_mt:4.1f} mT',
-             'green: tracked tip   cyan: desired heading' if pose is not None else 'TIP LOST']
+             'green: tracked magnet   cyan: desired heading' if pose is not None else 'TIP LOST']
     for i, t in enumerate(lines):
         cv2.putText(img, t, (12, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
     # Inset: dials for the 4 REGO magnet angles, laid out as the magnets sit in the
@@ -90,15 +84,19 @@ def _overlay(frame, sim, steer, pose, command, cal):
 
 def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=None,
         control_hz=25.0, video_every=2, verbose=True, linger=2.0):
-    """Run one episode; stops `linger` seconds after the tip is 15 mm into a branch."""
+    """Run one episode; stops `linger` seconds after the tip is 15 mm into the target outlet tube."""
     sim = YTubeSim(cfg)
-    steer = BranchSteering(sim)
+    steer = RouteSteering(sim)
     steer.reset_sim()
     target = steer.command(command)
     tracker = None
     if pose_source == 'camera':
-        from .vision import SimTipTracker
-        tracker = SimTipTracker(sim, detector_params={'threshold': 110})
+        if sim.cfg['tip']['marker'] and sim.cfg['tip']['body_length'] > 0:
+            from .vision import SimTipTracker
+            tracker = SimTipTracker(sim, detector_params={'threshold': 110})
+        else:
+            from .vision import MagnetBlobTracker
+            tracker = MagnetBlobTracker.for_sim(sim)
     cal = sim.camera_calibration()
     frames, result, lost, stop_at = [], None, 0, 0
     dt = 1.0 / control_hz
@@ -122,10 +120,9 @@ def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=Non
                                    sim, steer, pose, command, cal))
         sim.step(dt)
         st = sim.tip_state()
-        if result is None:
-            result = branch_reached(steer, (st.position[0], st.position[2]))
-            if result is not None:
-                stop_at = k + int(linger * control_hz)
+        if result is None and steer.outlet_reached(st.position):
+            result = target
+            stop_at = k + int(linger * control_hz)
         if result is not None and k >= stop_at:
             break
     st = sim.tip_state()
@@ -137,7 +134,8 @@ def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=Non
         'frames_tip_lost': int(lost),
         'final_tip_mm': np.round(st.position * 1e3, 1).tolist(),
         'final_tracked': None if last_pose is None else
-        [round(last_pose[0] * 1e3, 1), round(last_pose[1] * 1e3, 1), round(math.degrees(last_pose[2]), 1)],
+        [round(last_pose[0] * 1e3, 1), round(last_pose[1] * 1e3, 1)],
+        'route_progress_mm': round(steer.s * 1e3, 1),
     }
     if out:
         import imageio

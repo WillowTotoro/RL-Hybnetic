@@ -1,10 +1,12 @@
-"""Build the MuJoCo model: Y-tube phantom, tethered magnetic tip, feeder, REGO magnets."""
+"""Build the MuJoCo model: tube phantom, tethered magnetic tip, feeder, REGO magnets."""
 from __future__ import annotations
 
 import math
 
 import mujoco
 import numpy as np
+
+from .phantom import Phantom
 
 # Magnet centres in the T frame, from field_models.MAGNET_POSITIONS.
 MAGNET_POSITIONS = np.array([
@@ -30,7 +32,8 @@ def _chain_xml(tether):
     r = tether['radius']
     ei = tether['youngs_modulus'] * math.pi * r ** 4 / 4.0
     k = ei / seg
-    geom = (f'<geom type="capsule" fromto="0 0 0 {seg} 0 0" size="{r}" rgba="0.15 0.15 0.15 1" '
+    rgba = ' '.join(str(v) for v in tether['rgba'])
+    geom = (f'<geom type="capsule" fromto="0 0 0 {seg} 0 0" size="{r}" rgba="{rgba}" '
             f'density="{tether["density"]}" friction="{tether["friction"]} 0.005 0.0001" '
             f'condim="3" contype="2" conaffinity="1"/>')
     xml = ''
@@ -49,87 +52,34 @@ def _unit(v):
     return v / np.linalg.norm(v)
 
 
-def tube_centrelines(tube):
-    """Return the trunk and both branches as (start, unit direction, length) tuples."""
-    start = np.asarray(tube['trunk_start'], dtype=float)
-    junction = np.asarray(tube['junction'], dtype=float)
-    axis = _unit(junction - start)
-    a = math.radians(tube['branch_angle_deg'])
-    # Branches open in the X-Z plane, symmetric about the trunk axis.
-    side = _unit(np.cross([0.0, 1.0, 0.0], axis))
-    branches = [_unit(math.cos(a) * axis + s * math.sin(a) * side) for s in (-1.0, 1.0)]
-    segs = [(start, axis, float(np.linalg.norm(junction - start)))]
-    segs += [(junction, d, tube['branch_length']) for d in branches]
-    return segs
-
-
-def _dist_to_segment(p, start, d, length):
-    s = np.clip(np.dot(p - start, d), 0.0, length)
-    return np.linalg.norm(p - (start + s * d))
-
-
-def _wall_tiles(tube):
-    """Box tiles approximating the hollow Y: each tube is rings of tiles; tiles that
-    fall inside another tube's bore are removed so the junction stays open."""
-    r_in, wall = tube['inner_radius'], tube['wall']
-    r_mid = r_in + 0.5 * wall
-    n = tube['tiles_per_ring']
-    seg_len = tube['segment_length']
-    half_w = 1.08 * math.pi * r_mid / n          # slight overlap closes seams
-    segs = tube_centrelines(tube)
-    # The trunk runs on past the junction so the outer elbow has no gap; its bore
-    # (used to cut other tubes' tiles) runs on with it.
-    ext_len = r_in + wall
-    bores = [(segs[0][0], segs[0][1], segs[0][2] + ext_len)] + segs[1:]
-    tiles = []
-    for k, (start, d, length) in enumerate(segs):
-        ext = ext_len if k == 0 else 0.0
-        e1 = _unit(np.cross(d, [0.0, 1.0, 0.0]) if abs(d[1]) < 0.9 else np.cross(d, [1, 0, 0]))
-        e2 = np.cross(d, e1)
-        n_rings = int(math.ceil((length + ext) / seg_len))
-        for r in range(n_rings):
-            s = (r + 0.5) * seg_len
-            for t in range(n):
-                th = 2 * math.pi * t / n
-                radial = math.cos(th) * e1 + math.sin(th) * e2
-                c = start + s * d + r_mid * radial
-                inner = start + s * d + r_in * radial
-                if any(_dist_to_segment(inner, s2, d2, l2) < r_in - 1e-4
-                       for j, (s2, d2, l2) in enumerate(bores) if j != k):
-                    continue
-                if k == 0 and s > length and not any(
-                        _dist_to_segment(c, s2, d2, l2) < r_in + wall
-                        for s2, d2, l2 in segs[1:]):
-                    continue
-                tangent = np.cross(d, radial)
-                rot = np.column_stack([radial, tangent, d])
-                quat = np.empty(4)
-                mujoco.mju_mat2Quat(quat, rot.flatten())
-                tiles.append((c, quat, [0.5 * wall, half_w, 0.5 * seg_len]))
-    return tiles
-
-
 def build_model(cfg):
     """Compile the scene; returns (MjModel, info dict)."""
-    tube, tether, tip, feeder, cam = (cfg[k] for k in ('tube', 'tether', 'tip', 'feeder', 'camera'))
-    segs = tube_centrelines(tube)
-    start, axis, trunk_len = segs[0]
+    tether, tip, feeder, cam = (cfg[k] for k in ('tether', 'tip', 'feeder', 'camera'))
+    ph_cfg = cfg['phantom']
+    phantom = Phantom(cfg)
+    start, axis = phantom.entry()
 
-    # Tether base so that, at zero insertion, the tip magnet centre is 40 mm inside the trunk.
-    tip_extra = tip['body_length'] + 0.5 * tip['magnet_thickness']
-    base = start + 0.040 * axis - (tether['length'] + tip_extra) * axis
-    # Rotate the cable's local +x onto the trunk axis.
+    # Tether base so that, at zero insertion, the tip magnet centre is 20 mm inside the entry.
+    tip_extra = tip['body_length'] + 0.5 * tip['magnet_length']
+    base = start + 0.020 * axis - (tether['length'] + tip_extra) * axis
+    # Rotate the cable's local +x onto the entry direction.
     quat = np.empty(4)
     mujoco.mju_quatZ2Vec(quat, axis)            # z -> axis
     q_x2z = np.array([math.cos(-math.pi / 4), 0.0, math.sin(-math.pi / 4), 0.0])  # x -> z
     q = np.empty(4)
     mujoco.mju_mulQuat(q, quat, q_x2z)
 
-    tiles = _wall_tiles(tube)
+    centres, quats, sizes = phantom.wall_tiles()
     tile_xml = '\n'.join(
         f'<geom class="wall" pos="{c[0]:.6f} {c[1]:.6f} {c[2]:.6f}" '
         f'quat="{qq[0]:.6f} {qq[1]:.6f} {qq[2]:.6f} {qq[3]:.6f}" '
-        f'size="{s[0]:.6f} {s[1]:.6f} {s[2]:.6f}"/>' for c, qq, s in tiles)
+        f'size="{sz[0]:.6f} {sz[1]:.6f} {sz[2]:.6f}"/>' for c, qq, sz in zip(centres, quats, sizes))
+    r_out = phantom.r_in + phantom.wall
+    plate = ph_cfg.get('plate_size')
+    plate_xml = '' if not plate or not plate[0] else (
+        f'<geom name="plate" type="box" size="{plate[1] / 2} 0.0015 {plate[0] / 2}" '
+        f'pos="{ph_cfg["plate_centre"][0]} {-r_out - 0.0015} {ph_cfg["plate_centre"][1]}" '
+        f'rgba="0.85 0.92 0.97 0.25" contype="0" conaffinity="0"/>')
 
     mags = '\n'.join(
         f'''<body name="magnet{i + 1}" pos="{p[0]} {p[1]} {p[2]}">
@@ -142,8 +92,7 @@ def build_model(cfg):
     chain_xml = _chain_xml(tether)
     cam_rows = cam['height']
     fovy_m = cam_rows / (cam['px_per_mm'] * 1000.0)
-    junction = np.asarray(tube['junction'])
-    cam_pos = junction + np.array([0.0, cam['distance'], 0.0])
+    cam_pos = np.asarray(cam['centre'], float) + np.array([0.0, cam['distance'], 0.0])
     gx, gy, gz = cfg['sim']['gravity']
     xml = f"""
 <mujoco model="hybnetic_ytube">
@@ -158,17 +107,18 @@ def build_model(cfg):
   </visual>
   <default>
     <default class="wall">
-      <geom type="box" rgba="0.75 0.85 0.95 0.12" friction="{tube['friction']} 0.005 0.0001"
-            contype="1" conaffinity="0" condim="3" solref="0.002 1" margin="0.0002"/>
+      <geom type="box" rgba="{' '.join(str(v) for v in ph_cfg['rgba'])}" friction="{ph_cfg['friction']} 0.005 0.0001"
+            contype="1" conaffinity="0" condim="3" solref="{ph_cfg.get('solref', [0.002, 1.0])[0]} {ph_cfg.get('solref', [0.002, 1.0])[1]}"/>
     </default>
     <default class="rego"><geom contype="0" conaffinity="0" group="2"/></default>
   </default>
   <worldbody>
     <geom name="backdrop" type="plane" size="0.3 0.3 0.01" pos="0 -0.03 0" zaxis="0 1 0"
-          rgba="0.97 0.97 0.97 1" contype="0" conaffinity="0"/>
+          rgba="{' '.join(str(v) for v in cfg['camera']['background'])}" contype="0" conaffinity="0"/>
     <camera name="tracker" mode="fixed" pos="{cam_pos[0]} {cam_pos[1]} {cam_pos[2]}"
             xyaxes="0 0 -1 -1 0 0" projection="orthographic" fovy="{fovy_m}"/>
     <camera name="overview" pos="0 1.25 0" xyaxes="0 0 -1 -1 0 0" fovy="36"/>
+    {plate_xml}
     {tile_xml}
     {mags}
     <body name="feeder" pos="{base[0]} {base[1]} {base[2]}" quat="{q[0]} {q[1]} {q[2]} {q[3]}">
@@ -184,22 +134,27 @@ def build_model(cfg):
     spec = mujoco.MjSpec.from_string(xml)
     seg = tether['length'] / n
     last = spec.body(TIP_BODY)
-    body_c = seg + 0.5 * tip['body_length']
-    last.add_geom(name='tip_body', type=mujoco.mjtGeom.mjGEOM_CAPSULE,
-                  size=[tip['body_radius'], 0.5 * tip['body_length'] - tip['body_radius'], 0],
-                  pos=[body_c, 0, 0], quat=[math.cos(math.pi / 4), 0, math.sin(math.pi / 4), 0],
-                  rgba=[0.1, 0.1, 0.1, 1], density=1200.0, contype=2, conaffinity=1,
-                  friction=[tether['friction'], 0.005, 0.0001])
-    mag_c = seg + tip['body_length'] + 0.5 * tip['magnet_thickness']
-    # Red tape over the magnet, slightly emissive so it stays saturated seen
-    # through the translucent tube (the tracker segments it by hue/saturation).
-    spec.add_material(name='red_tape', rgba=[0.9, 0.02, 0.02, 1], emission=0.4)
-    last.add_geom(name='tip_magnet', material='red_tape', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
-                  size=[tip['magnet_outer_radius'], 0.5 * tip['magnet_thickness'], 0],
-                  pos=[mag_c, 0, 0], quat=[math.cos(math.pi / 4), 0, math.sin(math.pi / 4), 0],
-                  rgba=[0.85, 0.05, 0.05, 1], density=tip['magnet_density'], contype=2,
-                  conaffinity=1, friction=[tether['friction'], 0.005, 0.0001])
+    q_z2x = [math.cos(math.pi / 4), 0, math.sin(math.pi / 4), 0]
+    fric = [tether['friction'], 0.005, 0.0001]
+    if tip['body_length'] > 0:
+        # Optional dark sleeve behind the magnet (e.g. heat-shrink) to give the tracker a long axis.
+        last.add_geom(name='tip_body', type=mujoco.mjtGeom.mjGEOM_CAPSULE,
+                      size=[tip['body_radius'], max(1e-4, 0.5 * tip['body_length'] - tip['body_radius']), 0],
+                      pos=[seg + 0.5 * tip['body_length'], 0, 0], quat=q_z2x,
+                      rgba=[0.1, 0.1, 0.1, 1], density=1200.0, contype=2, conaffinity=1, friction=fric)
+    mag_c = seg + tip['body_length'] + 0.5 * tip['magnet_length']
+    kw = {}
+    rgba = list(tip['rgba'])
+    if tip.get('marker', False):
+        rgba = [0.85, 0.05, 0.05, 1.0]
+        # Red paint/tape on the magnet, slightly emissive so it stays saturated in the tube.
+        spec.add_material(name='red_tape', rgba=[0.9, 0.02, 0.02, 1], emission=0.4)
+        kw['material'] = 'red_tape'
+    last.add_geom(name='tip_magnet', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                  size=[tip['magnet_radius'], 0.5 * tip['magnet_length'], 0],
+                  pos=[mag_c, 0, 0], quat=q_z2x, rgba=rgba,
+                  density=tip['magnet_density'], contype=2, conaffinity=1, friction=fric, **kw)
     last.add_site(name='tip_magnet', pos=[mag_c, 0, 0], size=[0.0005, 0, 0], group=4)
     model = spec.compile()
-    info = {'n_tiles': len(tiles), 'centrelines': segs, 'fovy_m': fovy_m}
+    info = {'n_tiles': len(centres), 'phantom': phantom, 'fovy_m': fovy_m}
     return model, info

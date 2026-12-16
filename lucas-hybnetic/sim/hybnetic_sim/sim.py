@@ -1,4 +1,4 @@
-"""Y-tube tether simulation driven by the 4 REGO permanent magnets (coil off)."""
+"""Tube-phantom tether simulation driven by the 4 REGO permanent magnets (coil off)."""
 from __future__ import annotations
 
 import math
@@ -147,12 +147,12 @@ class YTubeSim:
     def camera_calibration(self):
         """Tracker-style calibration of the 'tracker' camera (pixel <-> T frame X/Z)."""
         cam = self.cfg['camera']
-        junction = np.asarray(self.cfg['tube']['junction'])
+        centre = np.asarray(cam['centre'], float)
         return {
             'px_per_mm': cam['px_per_mm'],
-            # Image centre looks at the junction; rows grow with +X, columns with -Z.
-            'origin_u': cam['width'] / 2 + junction[2] * 1000 * cam['px_per_mm'],
-            'origin_v': cam['height'] / 2 - junction[0] * 1000 * cam['px_per_mm'],
+            # Image centre looks at camera.centre; rows grow with +X, columns with -Z.
+            'origin_u': cam['width'] / 2 + centre[2] * 1000 * cam['px_per_mm'],
+            'origin_v': cam['height'] / 2 - centre[0] * 1000 * cam['px_per_mm'],
             'flip_x': False,
             'flip_z': True,
         }
