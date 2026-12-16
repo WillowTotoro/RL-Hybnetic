@@ -55,7 +55,9 @@ magnet_density = 7500.0
 dipole_moment = 0.065        # A m^2, PLACEHOLDER: N45 cylinder, ~Br/mu0 * volume
 dipole_sign = 1.0            # +1: moment points away from the string (confirm with a compass)
 rgba = [0.33, 0.33, 0.36, 1.0]
-marker = false               # true: red paint on the magnet (tracking aid)
+marker = false               # true: coloured paint, tape or LED on the magnet (tracking aid)
+marker_colour = "red"        # red | green | blue | yellow
+marker_emission = 0.4        # 0.4 ~ bright paint seen through the tube; ~1 ~ a lit LED
 body_length = 0.0            # >0: dark sleeve behind the magnet (tracking aid), m
 body_radius = 0.0015
 
@@ -110,6 +112,12 @@ tether = { friction = 0.2 }
 
 [presets.marked_tip]         # red paint on the magnet + 8 mm dark sleeve behind it
 tip = { marker = true, body_length = 0.008 }
+
+[presets.green_led]          # bare magnet with a small green LED (language-cue demo)
+tip = { marker = true, marker_colour = "green", marker_emission = 1.0 }
+
+[presets.red_tip]            # bare magnet with red paint on it (language-cue demo)
+tip = { marker = true, marker_colour = "red", marker_emission = 0.4 }
 
 [presets.bore_6mm]
 phantom = { inner_radius = 0.003 }

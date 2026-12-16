@@ -4,3 +4,4 @@ opencv-python-headless
 imageio
 imageio-ffmpeg
 pytest
+anthropic  # optional: Claude parses tracking cues; keyword rules otherwise

@@ -19,6 +19,14 @@ MAGNET_POSITIONS = np.array([
 TETHER_PREFIX = 'T'
 TIP_BODY = f'{TETHER_PREFIX}B_last'
 
+# Marker colours available on the sim magnet (paint, tape or LED).
+MARKER_RGB = {
+    'red': (0.9, 0.02, 0.02),
+    'green': (0.05, 0.9, 0.1),
+    'blue': (0.05, 0.2, 0.95),
+    'yellow': (0.95, 0.85, 0.05),
+}
+
 
 def _chain_xml(tether):
     """Tether as a chain of capsules joined by ball joints with bending springs.
@@ -157,10 +165,12 @@ def build_model(cfg):
     kw = {}
     rgba = list(tip['rgba'])
     if tip.get('marker', False):
-        rgba = [0.85, 0.05, 0.05, 1.0]
-        # Red paint/tape on the magnet, slightly emissive so it stays saturated in the tube.
-        spec.add_material(name='red_tape', rgba=[0.9, 0.02, 0.02, 1], emission=0.4)
-        kw['material'] = 'red_tape'
+        # Coloured paint/tape on the magnet, or a small LED when marker_emission is high.
+        # Emission keeps the colour saturated when seen through the translucent tube.
+        colour = MARKER_RGB[tip.get('marker_colour', 'red')]
+        rgba = [*colour, 1.0]
+        spec.add_material(name='tip_marker', rgba=rgba, emission=tip.get('marker_emission', 0.4))
+        kw['material'] = 'tip_marker'
     last.add_geom(name='tip_magnet', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
                   size=[tip['magnet_radius'], 0.5 * tip['magnet_length'], 0],
                   pos=[mag_c, 0, 0], quat=q_z2x, rgba=rgba,
