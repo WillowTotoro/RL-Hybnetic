@@ -46,6 +46,7 @@ from sensor_msgs.msg import Image, JointState
 from geometry_msgs.msg import Point, Pose2D, Vector3, PoseStamped
 from hybnetic_interfaces.msg import MagneticInputs, ControlStatus
 from .tip_control_tab import TipControlTab
+from .policy_bar import PolicyBar
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1030,6 +1031,9 @@ class ControlPanelGUI:
             command=self._open_monitor
         ).pack(side='left', padx=6)
         self._monitor_win = None
+
+        # Pluggable policy controller (hybnetic_policy_control): status + takeover
+        self._policy_bar = PolicyBar(self.root, self.node)
 
         # Start the display refresh loop
         self._refresh_display()
@@ -2225,6 +2229,7 @@ class ControlPanelGUI:
     def _on_halt(self):
         """Stop the tip workbench before dispatching the existing halt action."""
         self._tip_tab.stop()
+        self._policy_bar.take_over()
         self.node.halt_hardware()
 
     def _on_go_safe(self):
@@ -2243,6 +2248,7 @@ class ControlPanelGUI:
     def _on_emergency_stop(self):
         """Immediately disable all drives (CW=0) and coil — no motion, instant."""
         self._tip_tab.stop()
+        self._policy_bar.take_over()
         if self.node.hardware_mode:
             from std_srvs.srv import Trigger
             self.node.set_mode('off')
@@ -2458,6 +2464,7 @@ class ControlPanelGUI:
             force_status = self.node.force_status
 
         self._tip_tab.refresh(angles, current)
+        self._policy_bar.refresh()
 
         # Update coil toggle button and actual current display
         if coil_enabled:

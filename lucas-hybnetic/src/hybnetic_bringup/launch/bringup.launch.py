@@ -3,8 +3,9 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess, Shutdown, TimerAction
 from launch.conditions import IfCondition, UnlessCondition
-from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution, AndSubstitution, NotSubstitution
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution, AndSubstitution, NotSubstitution, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -34,6 +35,17 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'position_control', default_value='false',
             description='true = start camera_tracker + position_controller'),
+        DeclareLaunchArgument(
+            'controller', default_value='position',
+            description="With position_control:=true: 'position' = built-in P "
+                        "position_controller, 'policy' = pluggable policy_controller"),
+        DeclareLaunchArgument(
+            'policy', default_value='',
+            description="controller:=policy only: 'package.module:Class' "
+                        "('' = ProportionalRollPolicy, same law as position_controller)"),
+        DeclareLaunchArgument(
+            'policy_params', default_value='{}',
+            description='controller:=policy only: JSON object of policy constructor kwargs'),
         DeclareLaunchArgument(
             'camera_type', default_value='basler',
             description="Camera backend: 'basler' (pypylon/GigE) or 'flir' (aravis/USB3)"),
@@ -293,7 +305,9 @@ def generate_launch_description():
             executable='position_controller',
             name='position_controller',
             output='screen',
-            condition=IfCondition(LaunchConfiguration('position_control')),
+            condition=IfCondition(PythonExpression([
+                "'", LaunchConfiguration('position_control'), "' == 'true' and '",
+                LaunchConfiguration('controller'), "' == 'position'"])),
             parameters=[{
                 # calibration
                 'px_per_m':    2611.5,
@@ -305,6 +319,29 @@ def generate_launch_description():
                 'deadzone_m':  0.006,   # m (≈15.6 px)
                 'k_omega':     15.0,    # rad/s per m
                 'omega_max':   1.0,     # rad/s
+            }],
+        ),
+        # Pluggable replacement for position_controller (same topics; never run both).
+        Node(
+            package='hybnetic_policy_control',
+            executable='policy_controller',
+            name='policy_controller',
+            output='screen',
+            condition=IfCondition(PythonExpression([
+                "'", LaunchConfiguration('position_control'), "' == 'true' and '",
+                LaunchConfiguration('controller'), "' == 'policy'"])),
+            parameters=[{
+                'task':          'rotating',
+                # value_type=str: '' and '{...}' must not be YAML-parsed.
+                'policy':        ParameterValue(LaunchConfiguration('policy'), value_type=str),
+                'policy_params': ParameterValue(
+                    LaunchConfiguration('policy_params'), value_type=str),
+                # calibration — must match camera_tracker, as for position_controller
+                'px_per_m':      2611.5,
+                'oct_cx':        508.0,
+                'oct_cy':        494.0,
+                'workspace_y':   0.135,
+                'control_rate':  10.0,
             }],
         ),
 
