@@ -1,0 +1,93 @@
+# HybNetic Y-tube MuJoCo demo: every physical number lives here.
+# Units are SI (metres, seconds, tesla, A m^2). All positions are in the field
+# model's T frame (workspace centre, `rego_link` axes): the magnets sit at
+# x = +-0.337 m, z = +-0.105 m and spin about z; the tracker's image plane is X-Z.
+# Values marked PLACEHOLDER are guesses until measured on the bench.
+
+[sim]
+timestep = 5e-4             # s; thin tether in a narrow tube needs a small step
+gravity = [0.0, -9.81, 0.0]  # PLACEHOLDER: phantom lying flat, camera above it looking down -Y
+
+[tube]                      # PLACEHOLDER Y-junction, lying in the X-Z plane at y = 0
+inner_radius = 0.004        # 8 mm bore: the 6 mm ring magnet must pass
+wall = 0.002
+trunk_start = [0.0, 0.0, -0.09]   # tether enters here
+junction = [0.0, 0.0, 0.0]        # branch point (workspace centre)
+branch_length = 0.06
+branch_angle_deg = 30.0           # each branch, measured from the trunk axis
+segment_length = 0.004            # axial length of one wall tile
+tiles_per_ring = 16
+friction = 0.15                   # PLACEHOLDER: wet plastic; at 0.3 the tip stalls at the junction
+# Which way is "left": the branch toward -X (image up/down depends on calibration).
+left_sign = -1.0
+
+[tether]                    # PLACEHOLDER
+length = 0.20
+radius = 0.0005             # 1 mm OD
+segments = 40
+youngs_modulus = 5e7        # Pa, soft polyurethane-like
+shear_modulus = 2e7         # Pa
+density = 1100.0
+damping = 2e-5              # joint damping per segment
+friction = 0.15                   # PLACEHOLDER: wet plastic; at 0.3 the tip stalls at the junction
+
+[tip]                       # dark body + red-taped ring magnet, as the tracker expects
+body_length = 0.010         # PLACEHOLDER dark elongated body ahead of the magnet
+body_radius = 0.0015
+magnet_outer_radius = 0.003 # 6 mm OD ring (tracker README)
+magnet_thickness = 0.002    # 2 mm, hole axis along the tether
+magnet_density = 7500.0
+dipole_moment = 0.055       # A m^2, PLACEHOLDER: N42 ring, ~Br/mu0 * volume
+dipole_sign = 1.0           # +1: moment points toward the red tip (confirm with a compass)
+
+[feeder]
+# Insertion. "magnet": nothing pushes; the tether slides freely through the entry and only the
+# field gradient pulls the tip in (Willow's target). "stage": a servoed slider pushes the base.
+mode = "magnet"
+slide_damping = 0.5         # N s/m, PLACEHOLDER drag of the tether sliding through the entry
+slide_friction = 0.0005     # N, PLACEHOLDER static friction at the entry
+start_insertion = 0.03      # m; at 0 the tip sits 40 mm inside the trunk (50 mm before the junction)
+max_insertion = 0.10
+max_speed = 0.005           # m/s
+kp = 200.0                  # position servo gain, N/m
+
+[magnets]
+max_speed_deg = 220.0       # servo limit from the URDF
+initial_deg = [0.0, 0.0, 0.0, 0.0]
+
+[field_grid]                # cached phasor grid of the fitted multipole model, coil off
+x = [-0.07, 0.07]
+y = [-0.008, 0.008]
+z = [-0.12, 0.09]
+spacing = 0.002
+
+[camera]                    # orthographic view along -Y, image rows = X, columns = Z
+width = 720
+height = 540
+px_per_mm = 2.645           # half the bench calibration (5.29) to keep rendering cheap
+distance = 0.3
+
+[steering]                  # BranchSteering gains (hybnetic_sim/controller.py)
+field = 0.015               # T, field magnitude asked of the allocation
+pull = 0.004                # N, forward pull asked of the gradient
+k_lead = 0.6                # field leads the wanted heading by k_lead * angle error
+max_lead = 1.047            # rad
+lookahead = 0.0             # m before the junction where the turn starts (negative: after)
+
+# Variants for trying other phantoms: `python -m hybnetic_sim.demo --preset wide_45`.
+# Any single value can also be changed with `--set tube.inner_radius=0.0035`.
+[presets.wide_45]
+tube = { branch_angle_deg = 45.0 }
+
+[presets.narrow_7mm]
+tube = { inner_radius = 0.0035 }
+
+[presets.long_trunk]
+tube = { trunk_start = [0.0, 0.0, -0.12], branch_length = 0.05 }
+
+[presets.dry_plastic]
+tube = { friction = 0.3 }
+tether = { friction = 0.3 }
+
+[presets.upright]          # phantom standing in the X-Z plane, gravity along the trunk
+sim = { gravity = [0.0, 0.0, 9.81] }

@@ -1,0 +1,166 @@
+"""Run one language-commanded Y-tube navigation episode and optionally record a video.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.demo --command "go left" --out left.mp4
+    python -m hybnetic_sim.demo --command "take the right branch" --pose truth
+    python -m hybnetic_sim.demo --preset wide_45 --set tube.inner_radius=0.0035
+
+--pose camera (default) closes the loop on the tip pose detected in the rendered
+camera frame by the repository's own tip tracker; --pose truth uses the simulator's
+ground truth instead.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import math
+import time
+
+import cv2
+import numpy as np
+
+from .controller import BranchSteering
+from .sim import YTubeSim, load_config
+
+
+def apply_overrides(cfg, preset=None, sets=()):
+    if preset:
+        for section, values in cfg['presets'][preset].items():
+            cfg[section].update(values)
+    for item in sets:
+        key, value = item.split('=', 1)
+        section, name = key.split('.', 1)
+        try:
+            cfg[section][name] = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            cfg[section][name] = value
+    return cfg
+
+
+def branch_reached(steer, tip_xz, depth=0.015):
+    """Name of the branch the tip is at least `depth` into, else None."""
+    p = np.array([tip_xz[0], 0.0, tip_xz[1]]) - steer.junction
+    for name, d in steer.branches.items():
+        along = float(np.dot(p, d))
+        across = float(np.linalg.norm(p - along * d))
+        if along > depth and across < 0.006:
+            return name
+    return None
+
+
+def _overlay(frame, sim, steer, pose, command, cal):
+    img = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+    s = cal['px_per_mm'] * 1000.0
+
+    def px(x, z):
+        return (int(round(cal['origin_u'] - z * s)), int(round(cal['origin_v'] + x * s)))
+
+    if pose is not None:
+        x, z, a = pose
+        tip = px(x, z)
+        L = 0.012
+        cv2.arrowedLine(img, tip, px(x + L * math.sin(a), z + L * math.cos(a)),
+                        (40, 200, 40), 2, tipLength=0.3)
+        h = steer.desired_heading((x, z))
+        cv2.arrowedLine(img, tip, px(x + L * h[0], z + L * h[2]), (230, 200, 0), 2, tipLength=0.3)
+    st = sim.tip_state()
+    b_mt = np.linalg.norm(st.field) * 1e3
+    lines = [f'command: "{command}"', f't = {sim.time:5.1f} s   |B| = {b_mt:4.1f} mT',
+             'green: tracked tip   cyan: desired heading' if pose is not None else 'TIP LOST']
+    for i, t in enumerate(lines):
+        cv2.putText(img, t, (12, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (30, 30, 30), 1, cv2.LINE_AA)
+    # Inset: dials for the 4 REGO magnet angles, laid out as the magnets sit in the
+    # image (rows = X, columns = -Z). The pointer shows each servo's angle.
+    h, w = img.shape[:2]
+    x0, y0, bw, bh = w - 200, h - 150, 190, 140
+    cv2.rectangle(img, (x0, y0), (x0 + bw, y0 + bh), (250, 250, 250), -1)
+    cv2.rectangle(img, (x0, y0), (x0 + bw, y0 + bh), (120, 120, 120), 1)
+    cv2.putText(img, 'REGO magnet angles', (x0 + 6, y0 + 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                (30, 30, 30), 1, cv2.LINE_AA)
+    from .scene import MAGNET_POSITIONS
+    for i, (p, a) in enumerate(zip(MAGNET_POSITIONS, sim.magnet_angles)):
+        cu = x0 + bw // 2 + int(-np.sign(p[2]) * 45)
+        cv = y0 + 78 + int(np.sign(p[0]) * 32)
+        cv2.circle(img, (cu, cv), 22, (170, 170, 170), 2)
+        tip = (int(cu + 20 * math.cos(a)), int(cv - 20 * math.sin(a)))
+        cv2.line(img, (cu, cv), tip, (30, 30, 200), 3)
+        cv2.putText(img, str(i + 1), (cu - 32, cv + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                    (60, 60, 60), 1, cv2.LINE_AA)
+    return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+
+def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=None,
+        control_hz=25.0, video_every=2, verbose=True, linger=2.0):
+    """Run one episode; stops `linger` seconds after the tip is 15 mm into a branch."""
+    sim = YTubeSim(cfg)
+    steer = BranchSteering(sim)
+    steer.reset_sim()
+    target = steer.command(command)
+    tracker = None
+    if pose_source == 'camera':
+        from .vision import SimTipTracker
+        tracker = SimTipTracker(sim, detector_params={'threshold': 110})
+    cal = sim.camera_calibration()
+    frames, result, lost, stop_at = [], None, 0, 0
+    dt = 1.0 / control_hz
+    t0 = time.time()
+    last_pose = None
+    for k in range(int(seconds * control_hz)):
+        frame = None
+        if tracker is not None:
+            frame = sim.render()
+            pose = tracker.track(frame, sim.time)
+            lost += pose is None
+        else:
+            st = sim.tip_state()
+            pose = (st.position[0], st.position[2], st.angle)
+        if pose is not None:
+            last_pose = pose
+            sim.set_magnet_targets(steer.act(pose, sim.magnet_angles, sim.moment))
+        # Tip lost: hold the last magnet command (as the hardware tip controller does).
+        if out and k % video_every == 0:
+            frames.append(_overlay(frame if frame is not None else sim.render(),
+                                   sim, steer, pose, command, cal))
+        sim.step(dt)
+        st = sim.tip_state()
+        if result is None:
+            result = branch_reached(steer, (st.position[0], st.position[2]))
+            if result is not None:
+                stop_at = k + int(linger * control_hz)
+        if result is not None and k >= stop_at:
+            break
+    st = sim.tip_state()
+    summary = {
+        'command': command, 'target': target, 'reached': result,
+        'success': result is not None and result == target,
+        'sim_time_to_branch': None if result is None else round((stop_at - linger * control_hz) * dt, 2),
+        'sim_time': round(sim.time, 2), 'wall_time': round(time.time() - t0, 1),
+        'frames_tip_lost': int(lost),
+        'final_tip_mm': np.round(st.position * 1e3, 1).tolist(),
+        'final_tracked': None if last_pose is None else
+        [round(last_pose[0] * 1e3, 1), round(last_pose[1] * 1e3, 1), round(math.degrees(last_pose[2]), 1)],
+    }
+    if out:
+        import imageio
+        imageio.mimwrite(out, frames, fps=control_hz / video_every, macro_block_size=1)
+    sim.close()
+    if verbose:
+        print(summary)
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--command', default='go left')
+    ap.add_argument('--pose', choices=('camera', 'truth'), default='camera')
+    ap.add_argument('--seconds', type=float, default=25.0)
+    ap.add_argument('--out', default=None, help='mp4 path for the tracker-camera video')
+    ap.add_argument('--config', default=None)
+    ap.add_argument('--preset', default=None, help='name of a [presets.*] table in the config')
+    ap.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE')
+    a = ap.parse_args()
+    cfg = apply_overrides(load_config(a.config), a.preset, a.set)
+    run(a.command, a.pose, a.seconds, a.out, cfg)
+
+
+if __name__ == '__main__':
+    main()
