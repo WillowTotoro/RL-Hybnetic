@@ -78,7 +78,7 @@ class EnvConfig:
     tracker_noise: float = 0.0003  # m, std of the tracked position (blob tracker ~0.5 mm)
     success_depth: float = 0.015
     wrong_depth: float = 0.010
-    stall_seconds: float = 15.0  # end early if route progress has not grown for this long
+    stall_seconds: float = 10.0  # end early if route progress has not grown 2 mm in this long
     targets: tuple = ('left', 'middle', 'right')
     # Domain randomisation, uniform +- fraction around the config value.
     randomise_friction: float = 0.3
@@ -196,6 +196,7 @@ class HybneticBranchEnv(gym.Env):
         self.steer.progress(self.xz)
         self.best_s = self.steer.s
         self.last_gain_t = 0.0
+        self.last_gain_s = self.steer.s
         self.base_heading = self.steer.plan(self.xz)[0]
         self._p_prev = self.sim.tip_state().position.copy()
         self.ep = {'contact_sum': 0.0, 'max_speed': 0.0, 'speed_sum': 0.0, 'steps': 0,
@@ -232,8 +233,8 @@ class HybneticBranchEnv(gym.Env):
         s = self.steer.s
         progress = max(0.0, s - s_old)
         self.best_s = max(self.best_s, s)
-        if progress > 0.0005:
-            self.last_gain_t = self.sim.time
+        if self.best_s - self.last_gain_s > 0.002:        # 2 mm of new progress resets the stall clock
+            self.last_gain_t, self.last_gain_s = self.sim.time, self.best_s
         self.base_heading = self.steer.plan(self.xz)[0]
 
         # Speed from ground truth: the penalty is about the real magnet, not tracker jitter.
