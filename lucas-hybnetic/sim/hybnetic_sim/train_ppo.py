@@ -2,6 +2,7 @@
 
     python -m hybnetic_sim.train_ppo --steps 300000 --envs 4 --out runs/ppo1
     python -m hybnetic_sim.train_ppo --steps 2000 --envs 1 --out runs/smoke   # quick check
+    python -m hybnetic_sim.train_ppo --mode force --out runs/force1           # force-RL ablation
 
 Writes into --out:
     episodes.csv     one row per finished training episode (target, outcome, speed, contact)
@@ -89,11 +90,17 @@ def main():
     ap.add_argument('--set', action='append', default=[], metavar='SECTION.KEY=VALUE')
     ap.add_argument('--n-steps', type=int, default=512, help='PPO rollout length per env')
     ap.add_argument('--lr', type=float, default=3e-4)
+    ap.add_argument('--mode', choices=('residual', 'force'), default='residual',
+                    help='residual: PPO corrects the route controller; force: PPO outputs the force '
+                         '(force-RL ablation), LM solves the magnet angles')
+    ap.add_argument('--log-std-init', type=float, default=None,
+                    help='initial log std of the policy (default -1 residual, -0.5 force)')
     a = ap.parse_args()
 
     out = Path(a.out)
     (out / 'checkpoints').mkdir(parents=True, exist_ok=True)
-    ec = EnvConfig()
+    ec = EnvConfig(mode=a.mode)
+    log_std = a.log_std_init if a.log_std_init is not None else (-1.0 if a.mode == 'residual' else -0.5)
     json.dump({'env': config_dict(ec), 'preset': a.preset, 'set': a.set, 'args': vars(a)},
               open(out / 'env_config.json', 'w'), indent=2)
     overrides = {'preset': a.preset, 'set': a.set}
@@ -110,7 +117,7 @@ def main():
             gamma=0.99, gae_lambda=0.95, clip_range=0.2, ent_coef=0.0,
             # Small initial std and a zero-mean start keep early actions close to the base
             # controller, so the first rollouts already reach the junctions.
-            policy_kwargs=dict(net_arch=dict(pi=[128, 128], vf=[128, 128]), log_std_init=-1.0),
+            policy_kwargs=dict(net_arch=dict(pi=[128, 128], vf=[128, 128]), log_std_init=log_std),
             verbose=1)
     model.set_logger(configure(str(out), ['stdout', 'csv']))
     cbs = [EpisodeLogger(out / 'episodes.csv'),

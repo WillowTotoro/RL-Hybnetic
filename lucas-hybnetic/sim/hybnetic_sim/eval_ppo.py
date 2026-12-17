@@ -170,11 +170,19 @@ def film(run, model_path, out, targets, seed=2000, seconds=None, side_view=True,
             cv2.polylines(img, [pts], False, (0, 170, 255), 1, cv2.LINE_AA)
             x, z = env.xz
             cv2.circle(img, px(x, z), 7, (40, 200, 40), 2)
-            dh, ps, fs = env._scaled(env.prev_action)
-            lines = [f'{"base controller" if base else "PPO residual"}   target outlet: {target}',
+            if env.ec.mode == 'force' and not base:
+                fw, fa, _ = getattr(env, 'last_force', (np.zeros(2), np.zeros(2), None))
+                act_line = (f'force-RL: asked F = ({fw[0] * 1e3:+.1f}, {fw[1] * 1e3:+.1f}) mN, '
+                            f'LM got ({fa[0] * 1e3:+.1f}, {fa[1] * 1e3:+.1f}) mN')
+                name = 'PPO force-RL + LM'
+            else:
+                dh, ps, fs = env._scaled(env.prev_action)
+                act_line = f'residual: heading {math.degrees(dh):+5.1f} deg  pull x{ps:.2f}  field x{fs:.2f}'
+                name = 'PPO residual'
+            lines = [f'{"base controller" if base else name}   target outlet: {target}',
                      f't = {sim.time:4.1f} s   speed {info["speed"] * 1e3:4.1f} mm/s   '
                      f'side contact {info["contact"] * 1e3:5.1f} mN',
-                     f'residual: heading {math.degrees(dh):+5.1f} deg  pull x{ps:.2f}  field x{fs:.2f}']
+                     act_line]
             if outcome is not None:
                 lines.append(f'result: {outcome}')
             for i, t in enumerate(lines):

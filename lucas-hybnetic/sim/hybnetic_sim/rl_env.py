@@ -8,7 +8,15 @@ replace that chain. Every control step it outputs three small corrections:
     action[1]  pull scale,    mapped to [pull_scale_min, pull_scale_max] x base pull
     action[2]  field scale,   mapped to [field_scale_min, field_scale_max] x base field
 
-An action of zero gives back the base controller exactly, so training starts from the
+Ablation, `EnvConfig.mode = "force"` ("force-RL"): no base controller. The policy outputs
+
+    action[0:2]  wanted in-plane force on the magnet (x, z), scaled to `force_max` N (unit disk)
+    action[2]    field direction relative to that force direction, +-`max_field_offset` rad
+
+and `force_alloc.allocate_force()` (Levenberg-Marquardt on the forward field model)
+turns it into the 4 magnet angles. Observation and reward are the same in both modes.
+
+In residual mode, an action of zero gives back the base controller exactly, so training starts from the
 hand-written behaviour and only has to learn where to deviate from it (mainly at the
 junctions, and slowing the magnet down where it would hit the walls).
 
@@ -51,6 +59,7 @@ import mujoco
 import numpy as np
 
 from .controller import RouteSteering, allocate
+from .force_alloc import allocate_force
 from .sim import YTubeSim, load_config
 
 
@@ -69,6 +78,9 @@ class RewardWeights:
 
 @dataclass
 class EnvConfig:
+    mode: str = 'residual'       # 'residual' (PPO corrects RouteSteering) or 'force' (force-RL ablation)
+    force_max: float = 0.008     # N, force mode: the field model gives ~6 mN at most near the trunk
+    max_field_offset: float = math.radians(90)
     control_hz: float = 10.0
     max_seconds: float = 45.0
     timestep: float = 1e-3       # physics step (config.toml uses 5e-4; 1e-3 behaves the same, 1.5x faster)
@@ -151,6 +163,27 @@ class HybneticBranchEnv(gym.Env):
         fs = 1.0 + a[2] * ((ec.field_scale_max - 1.0) if a[2] > 0 else (1.0 - ec.field_scale_min))
         return dh, ps, fs
 
+    def _force_action(self, action, x, z):
+        """Force-RL: action -> wanted force + field direction -> LM magnet angles."""
+        a = np.clip(np.asarray(action, float), -1.0, 1.0)
+        f = a[:2].copy()
+        n = np.linalg.norm(f)
+        if n > 1.0:
+            f /= n
+        force = f * self.ec.force_max                     # (Fx, Fz), N
+        if n > 0.05:
+            ang = math.atan2(f[0], f[1])
+        else:                                             # no force asked: keep the field where it is
+            b = self.sim.tip_state().field
+            ang = math.atan2(b[0], b[2])
+        ang += a[2] * self.ec.max_field_offset
+        d = np.array([math.sin(ang), 0.0, math.cos(ang)])
+        angles, achieved = allocate_force(self.sim.grid, np.array([x, 0.0, z]), d, force,
+                                          self.sim.magnet_angles, self.sim.moment,
+                                          field=self.steer.gains.field)
+        self.last_force = (force, achieved, d)
+        return angles
+
     def _obs(self):
         xz = self.xz
         s = self.steer.s
@@ -160,7 +193,9 @@ class HybneticBranchEnv(gym.Env):
         off = p3 - pt
         lateral = tang[2] * off[0] - tang[0] * off[2]        # + when the tip is left of the route
         _, ahead = self.phantom.point_at(self.target, s + 0.006)
-        h = self.base_heading
+        # Force mode gets the route tangent here instead of the hand-written controller's heading,
+        # so nothing from the base controller reaches the policy.
+        h = self.base_heading if self.ec.mode != 'force' else self.phantom.point_at(self.target, s)[1]
         one_hot = np.zeros(len(self.targets))
         one_hot[self.targets.index(self.target)] = 1.0
         o = np.concatenate([
@@ -208,14 +243,17 @@ class HybneticBranchEnv(gym.Env):
     def step(self, action):
         if not self.residual:
             action = np.zeros(3)
-        dh, ps, fs = self._scaled(action)
         x, z = self.xz
-        h, turning, pull = self.steer.plan((x, z))
         g = self.steer.gains
-        want = math.atan2(h[0], h[2]) + dh
-        heading = np.array([math.sin(want), 0.0, math.cos(want)])
-        angles = allocate(self.sim.grid, np.array([x, 0.0, z]), heading, self.sim.magnet_angles,
-                          self.sim.moment, field=g.field * fs, pull=pull * ps)
+        if self.ec.mode == 'force' and self.residual:   # residual=False: base controller, both modes
+            angles = self._force_action(action, x, z)
+        else:
+            dh, ps, fs = self._scaled(action)
+            h, turning, pull = self.steer.plan((x, z))
+            want = math.atan2(h[0], h[2]) + dh
+            heading = np.array([math.sin(want), 0.0, math.cos(want)])
+            angles = allocate(self.sim.grid, np.array([x, 0.0, z]), heading, self.sim.magnet_angles,
+                              self.sim.moment, field=g.field * fs, pull=pull * ps)
         self.sim.set_magnet_targets(angles)
 
         dt = 1.0 / self.ec.control_hz

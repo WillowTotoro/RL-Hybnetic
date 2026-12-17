@@ -48,3 +48,17 @@ def test_episode_ends_with_stats(env):
     assert term or trunc
     st = info['episode_stats']
     assert st['target'] == 'left' and 'outcome' in st and st['mean_contact_N'] >= 0
+
+
+def test_force_mode_moves_magnet():
+    e = HybneticBranchEnv(EnvConfig(mode='force', max_seconds=2.0, randomise_friction=0.0,
+                                    randomise_moment=0.0, tracker_noise=0.0))
+    e.reset(seed=0, options={'target': 'left'})
+    p0 = e.sim.tip_state().position.copy()
+    _, d = e.phantom.entry()
+    for _ in range(10):                       # ask for a pull along the trunk
+        e.step(np.array([d[0], d[2], 0.0]))
+    force, achieved, _ = e.last_force
+    assert np.dot(achieved, force) > 0
+    assert np.dot(e.sim.tip_state().position - p0, d) > 0.002
+    e.close()
