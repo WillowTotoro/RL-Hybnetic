@@ -98,6 +98,7 @@ def main():
                     help='residual mode: limit on the heading correction (default 60)')
     ap.add_argument('--field-scale-min', type=float, default=None,
                     help='residual mode: lowest field scale the policy may ask for (default 0.5)')
+    ap.add_argument('--max-seconds', type=float, default=None, help='episode time limit (default 45 s)')
     ap.add_argument('--log-std-init', type=float, default=None,
                     help='initial log std of the policy (default -1 residual, -0.5 force)')
     a = ap.parse_args()
@@ -107,6 +108,8 @@ def main():
     ec = EnvConfig(mode=a.mode)
     if a.max_heading_offset_deg is not None:
         ec.max_heading_offset = math.radians(a.max_heading_offset_deg)
+    if a.max_seconds is not None:
+        ec.max_seconds = a.max_seconds
     if a.field_scale_min is not None:
         ec.field_scale_min = a.field_scale_min
     log_std = a.log_std_init if a.log_std_init is not None else (-1.0 if a.mode == 'residual' else -0.5)
