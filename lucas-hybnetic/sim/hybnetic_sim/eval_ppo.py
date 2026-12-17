@@ -94,7 +94,8 @@ def plot_curves(run, window=60):
     y, w = smooth(ret, window)
     ax[0, 0].plot(t / 1e3, ret, '.', color='#bbb', ms=2)
     ax[0, 0].plot(t[w - 1:] / 1e3, y, color='#2a6fdb', lw=2)
-    ax[0, 0].set(title='Episode return', xlabel='training steps (k)')
+    ax[0, 0].set(title='Episode return', xlabel='training steps (k)',
+                 ylim=(np.percentile(ret, 1) - 2, np.percentile(ret, 99.5) + 2))
     colors = {'left': '#2a6fdb', 'middle': '#e08a1e', 'right': '#2a9d58'}
     for tg in targets:
         m = np.array([r['target'] == tg for r in rows])
@@ -110,13 +111,22 @@ def plot_curves(run, window=60):
     ax[1, 0].plot(t[w - 1:] / 1e3, y, color='#c0392b', lw=2)
     meta = json.load(open(Path(run) / 'env_config.json'))
     ax[1, 0].axhline(meta['env']['reward']['v_safe'] * 1e3, ls='--', color='k', lw=1, label='v_safe')
-    ax[1, 0].set(title='Peak tip speed per episode', xlabel='training steps (k)', ylabel='mm/s')
+    ax[1, 0].set(title='Peak tip speed per episode', xlabel='training steps (k)', ylabel='mm/s',
+                 ylim=(0, np.percentile(vmax, 99) * 1.1))
     ax[1, 0].legend(frameon=False)
-    y, w = smooth(cont, window)
-    ax[1, 1].plot(t / 1e3, cont, '.', color='#bbb', ms=2)
-    ax[1, 1].plot(t[w - 1:] / 1e3, y, color='#7d3cb5', lw=2)
-    ax[1, 1].set(title='Mean side-wall contact force', xlabel='training steps (k)', ylabel='mN',
-                 yscale='log')
+    # Contact is bimodal (sliding ~10 mN, wedged across the bore ~1 N): plot per target, median.
+    for tg in targets:
+        m = np.array([r['target'] == tg for r in rows])
+        w = max(5, window // len(targets))
+        if m.sum() < w:
+            continue
+        c = cont[m]
+        med = np.array([np.median(c[i - w + 1:i + 1]) for i in range(w - 1, len(c))])
+        ax[1, 1].plot(t[m] / 1e3, c, '.', color=colors.get(tg), ms=1.5, alpha=0.25)
+        ax[1, 1].plot(t[m][w - 1:] / 1e3, med, lw=2, color=colors.get(tg), label=tg)
+    ax[1, 1].set(title='Side-wall contact force per episode (moving median)',
+                 xlabel='training steps (k)', ylabel='mN (log)', yscale='log')
+    ax[1, 1].legend(frameon=False)
     for a in ax.flat:
         a.spines[['top', 'right']].set_visible(False)
     path = Path(run) / 'learning_curves.png'
@@ -153,6 +163,8 @@ def film(run, model_path, out, targets, seed=2000, seconds=None, side_view=True,
             else:
                 sim.step(1.0 / env.ec.control_hz)
                 linger += 1
+                p = sim.tip_state().position
+                env.xz = np.array([p[0], p[2]])   # keep the marker on the magnet after the episode
             img = cv2.cvtColor(sim.render(), cv2.COLOR_RGB2BGR)
             pts = np.array([px(p[0], p[2]) for p in line], np.int32)
             cv2.polylines(img, [pts], False, (0, 170, 255), 1, cv2.LINE_AA)

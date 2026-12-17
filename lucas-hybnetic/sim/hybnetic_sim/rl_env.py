@@ -31,10 +31,11 @@ Reward, per control step (weights in `RewardWeights`):
 
     + w_progress * (metres of new progress along the target route) / 0.01
     - w_speed    * max(0, |v| - v_safe) / v_safe          too fast
-    - w_contact  * tanh(side-wall force / f_ref)          pressing on the tube wall
+    - w_contact  * log(1 + side-wall force / f_ref)       pressing on / wedged against the wall
     - w_time                                              keep moving
     + r_success   once the tip is 5 mm into the target outlet (episode ends)
     - r_wrong     once the tip is 10 mm into a tube not on the route (episode ends)
+    - r_stall     if route progress stalls (episode ends)
 
 "Side-wall" contact is the part of the contact force in the plate plane (X-Z). The plate
 lies flat, so the magnet always rests on the tube floor under gravity; only the in-plane
@@ -56,13 +57,14 @@ from .sim import YTubeSim, load_config
 @dataclass
 class RewardWeights:
     w_progress: float = 1.0      # per cm of new progress along the target route
-    w_speed: float = 0.5         # per v_safe of speed above v_safe
-    w_contact: float = 0.1       # max per-step side-wall penalty (saturating, see below)
+    w_speed: float = 1.0         # per v_safe of speed above v_safe
+    w_contact: float = 0.05      # per step, times log(1 + F / f_ref): keeps growing for a wedged magnet
     w_time: float = 0.01
     r_success: float = 10.0
     r_wrong: float = 10.0
+    r_stall: float = 10.0        # same as a wrong branch, so parking at a junction is not a safe option
     v_safe: float = 0.010        # m/s; tip speeds above this are penalised
-    f_ref: float = 0.02          # N; free sliding gives ~0.003 N, a magnet wedged across the bore 0.1-4 N
+    f_ref: float = 0.01          # N; free sliding gives ~0.003 N, a magnet wedged across the bore 0.1-4 N
 
 
 @dataclass
@@ -249,7 +251,7 @@ class HybneticBranchEnv(gym.Env):
         rw = self.rw
         r_progress = rw.w_progress * progress / 0.01
         r_speed = -rw.w_speed * max(0.0, speed - rw.v_safe) / rw.v_safe
-        r_contact = -rw.w_contact * math.tanh(self.contact / rw.f_ref)
+        r_contact = -rw.w_contact * math.log1p(self.contact / rw.f_ref)
         reward = r_progress + r_speed + r_contact - rw.w_time
 
         terminated, outcome = False, None
@@ -270,6 +272,7 @@ class HybneticBranchEnv(gym.Env):
                 truncated, outcome = True, 'timeout'
             elif self.sim.time - self.last_gain_t > self.ec.stall_seconds:
                 truncated, outcome = True, 'stall'
+                reward -= rw.r_stall
 
         self.prev_action = np.clip(np.asarray(action, float), -1, 1)
         ep = self.ep
