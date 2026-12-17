@@ -43,6 +43,10 @@ class Phantom:
         self.tubes = {}
         for name, pts in ph['tubes'].items():
             xz = np.asarray(pts, dtype=float) * 1e-3
+            # Plate placement under the head: rotate about the plate centre, then shift.
+            a = math.radians(ph.get('rotation_deg', 0.0))
+            rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+            xz = xz @ rot.T + np.asarray(ph.get('offset', [0.0, 0.0]), float)
             c = _catmull_rom(xz, step)
             self.tubes[name] = np.column_stack([c[:, 0], np.zeros(len(c)), c[:, 1]])
         self.routes = {k: list(v) for k, v in ph['routes'].items()}

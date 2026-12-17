@@ -76,9 +76,11 @@ def build_model(cfg):
         f'size="{sz[0]:.6f} {sz[1]:.6f} {sz[2]:.6f}"/>' for c, qq, sz in zip(centres, quats, sizes))
     r_out = phantom.r_in + phantom.wall
     plate = ph_cfg.get('plate_size')
+    off = ph_cfg.get('offset', [0.0, 0.0])
     plate_xml = '' if not plate or not plate[0] else (
         f'<geom name="plate" type="box" size="{plate[1] / 2} 0.0015 {plate[0] / 2}" '
-        f'pos="{ph_cfg["plate_centre"][0]} {-r_out - 0.0015} {ph_cfg["plate_centre"][1]}" '
+        f'pos="{ph_cfg["plate_centre"][0] + off[0]} {-r_out - 0.0015} {ph_cfg["plate_centre"][1] + off[1]}" '
+        f'euler="0 {-ph_cfg.get("rotation_deg", 0.0)} 0" '
         f'rgba="0.85 0.92 0.97 0.25" contype="0" conaffinity="0"/>')
 
     mags = '\n'.join(

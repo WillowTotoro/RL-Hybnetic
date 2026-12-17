@@ -80,26 +80,36 @@ What this tells us about the real hardware:
 - Starting the magnets from an arbitrary angle can snap the tip sideways and jam it in
   the bore. `BranchSteering.reset_sim()` first aligns the field with the trunk.
 
-## Status of the silicone phantom (2026-12-16)
+## Status of the silicone phantom (2026-12-17)
 
-The default config now models Willow's bench phantom. It has two Y-junctions in series,
-traced from a photo, with a 5 mm bore and 8 mm outer diameter. The tip is a 4×5 mm
-magnet on a string. The rigid single Y from the first version is kept as the
-`simple_y` preset.
+The default config models Willow's bench phantom:
+- two Y-junctions in series, traced from a photo;
+- a 5 mm bore and 8 mm outer diameter;
+- a wet tube, with friction 0.2;
+- a 4×5 mm magnet on a string.
 
-**What works**
-- The magnets alone pull the magnet down the trunk to junction 1.
-- The background-subtraction tracker follows the bare magnet to within about 0.5 mm.
+The plate is shifted 45 mm toward +Z. That placement is a PLACEHOLDER until the robot
+log gives the real one. When centred, junction 1 sits too close to the −Z magnets, and
+the field can't push the magnet toward the +X branch there.
 
-**What does not work yet**
-- Branch choice at junction 1 is not controlled. The magnet sometimes enters the
-  commanded branch, sometimes the other one, and sometimes stalls at the crotch.
-- Small changes flip the outcome, including a different lighting level seen by the
-  tracker. A 5 mm magnet in a 5 mm bore has almost no room to turn, so the junction
-  sits at the edge of what the field can do at this plate position.
-- Measuring the plate position under the head is the next input needed.
-- The `simple_y` preset no longer reproduces the earlier run since the controller
-  changed. The first PR commit (`462e9dc`) is the reference for that demo.
+With the true pose and magnets only, all three outlets are reached. Each run counts as
+reached at 5 mm into the outlet tube.
+
+| Command | Result |
+|---|---|
+| "take the left branch" | Reaches the left tube in 1.4 s. Needs `--set steering.pull_turn=0.004`. With the default 0.008 it stalls at junction 1. |
+| "right then left" (middle) | Takes the correct branch at both junctions in 11.5 s, then stalls about 7 mm into the outlet tube because the pull fades. |
+| "right then right" | Takes the correct branch at both junctions in 11.5 s, then stalls about 5 mm into the outlet tube. |
+
+**This is not robust yet.**
+- Small changes flip outcomes: friction ±25%, the magnet moment ±5%, or the pull settings.
+- The bare-magnet camera tracker gives slightly different positions, which can be enough to fail.
+- A 5 mm magnet in a 5 mm bore is at the edge of what the field can do. Before
+  building on this, measure the plate position, friction and the magnet moment, then
+  re-check.
+
+The rigid single Y from the first version is kept as the `simple_y` preset. Commit
+`462e9dc` is the reference for that demo.
 
 ## Open items before trusting it against hardware
 

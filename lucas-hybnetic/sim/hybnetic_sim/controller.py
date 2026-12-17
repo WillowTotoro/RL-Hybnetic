@@ -92,6 +92,7 @@ class SteeringGains:
     pull: float = 0.004      # N
     lookahead: float = 0.006  # m along the route for the wanted heading (after a junction)
     turn_after: float = 0.002  # m past a junction before the field turns into the branch
+    outlet_depth: float = 0.005  # m into the last tube of the route that counts as arrived
     pull_turn: float = 0.008  # N, pull asked while entering a branch
     turn_zone: float = 0.010  # m past the junction where pull_turn applies
 
@@ -223,8 +224,9 @@ class RouteSteering:
         return allocate(self.sim.grid, p, heading, angles_now, moment,
                         field=self.gains.field, pull=pull)
 
-    def outlet_reached(self, tip_xyz, depth=0.015):
+    def outlet_reached(self, tip_xyz, depth=None):
         """True once the tip is `depth` into the last tube of the commanded route."""
         if self.route is None:
             return False
+        depth = self.gains.outlet_depth if depth is None else depth
         return self.phantom.in_tube(tip_xyz, self.phantom.routes[self.route][-1], depth)

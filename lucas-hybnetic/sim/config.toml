@@ -18,10 +18,15 @@ wall = 0.0015
 ring_spacing = 0.003         # m between wall-tile rings
 tiles_per_ring = 12
 crotch_cut = 1.0             # x wall: trims blunt tile ends at each crotch
-friction = 0.5               # PLACEHOLDER: dry silicone is grippy (0.5-1); wet ~0.2
+friction = 0.2               # PLACEHOLDER: wetted silicone; dry is 0.5-1 (preset dry)
 rgba = [0.93, 0.86, 0.52, 0.45]
 plate_size = [0.20, 0.155]   # m along Z, X (drawn only, no contact)
-plate_centre = [0.0, 0.0]    # m, (X, Z)
+plate_centre = [0.0, 0.0]    # m, (X, Z), before offset
+# PLACEHOLDER placement under the head (robot log not available yet). Shifting the plate
+# 45 mm toward +Z puts junction 1 near z = -40 mm, where the field can push the magnet
+# toward either branch; centred (offset 0) junction 1 sits too close to the -Z magnets.
+offset = [0.0, 0.045]        # m, (X, Z)
+rotation_deg = 0.0
 
 [phantom.tubes]              # [X, Z] points in mm, start -> end (photo seen from above:
                              # its left is +X, because the camera image right is -X)
@@ -45,7 +50,7 @@ youngs_modulus = 2e8         # Pa (effective, braided thread)
 shear_modulus = 1e8
 density = 1150.0
 damping = 2e-6
-friction = 0.5
+friction = 0.2
 rgba = [0.95, 0.95, 0.95, 1.0]
 
 [tip]                        # bare 4 mm x 5 mm magnet, axis along the string
@@ -77,7 +82,7 @@ initial_deg = [0.0, 0.0, 0.0, 0.0]
 [field_grid]                 # cached phasor grid of the fitted multipole model, coil off
 x = [-0.07, 0.07]
 y = [-0.006, 0.006]
-z = [-0.14, 0.115]
+z = [-0.10, 0.17]
 spacing = 0.002
 
 [camera]                     # orthographic view along -Y, image rows = X, columns = -Z
@@ -85,11 +90,11 @@ width = 720
 height = 540
 px_per_mm = 2.3
 distance = 0.3
-centre = [0.0, 0.0, -0.012]
+centre = [0.0, 0.0, 0.033]
 background = [0.86, 0.78, 0.64, 1.0]   # wooden table seen through the plate
 
 [side_camera]                # oblique 3D view used in demo videos
-target = [0.0, 0.0, -0.01]
+target = [0.0, 0.0, 0.035]
 offset = [-0.16, 0.22, -0.26]
 fovy = 32
 
@@ -101,12 +106,13 @@ max_lead = 1.047             # rad
 lookahead = 0.006            # m along the route for the wanted heading (after a junction)
 turn_after = 0.002           # m past a junction before the field turns into the branch
 pull_turn = 0.008            # N, pull asked while crossing a junction mouth
+outlet_depth = 0.005         # m into the last tube of the route that counts as arrived
 turn_zone = 0.010            # m past the junction where pull_turn applies
 
 # Variants: `python -m hybnetic_sim.demo --preset wet`, or `--set phantom.friction=0.3`.
-[presets.wet]                # water or soap in the tube
-phantom = { friction = 0.2 }
-tether = { friction = 0.2 }
+[presets.dry]                # dry silicone: the magnet stalls well before the outlets
+phantom = { friction = 0.5 }
+tether = { friction = 0.5 }
 
 [presets.marked_tip]         # red paint on the magnet + 8 mm dark sleeve behind it
 tip = { marker = true, body_length = 0.008 }
