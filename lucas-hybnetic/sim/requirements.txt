@@ -4,3 +4,7 @@ opencv-python-headless
 imageio
 imageio-ffmpeg
 pytest
+gymnasium
+stable-baselines3
+matplotlib
+# torch: CPU wheel is enough, e.g. pip install torch --index-url https://download.pytorch.org/whl/cpu
