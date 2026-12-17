@@ -33,7 +33,7 @@ Reward, per control step (weights in `RewardWeights`):
     - w_speed    * max(0, |v| - v_safe) / v_safe          too fast
     - w_contact  * tanh(side-wall force / f_ref)          pressing on the tube wall
     - w_time                                              keep moving
-    + r_success   once the tip is 15 mm into the target outlet (episode ends)
+    + r_success   once the tip is 5 mm into the target outlet (episode ends)
     - r_wrong     once the tip is 10 mm into a tube not on the route (episode ends)
 
 "Side-wall" contact is the part of the contact force in the plate plane (X-Z). The plate
@@ -76,7 +76,7 @@ class EnvConfig:
     field_scale_min: float = 0.5
     field_scale_max: float = 1.5
     tracker_noise: float = 0.0003  # m, std of the tracked position (blob tracker ~0.5 mm)
-    success_depth: float = 0.015
+    success_depth: float = 0.005   # m into the outlet tube, same as steering.outlet_depth
     wrong_depth: float = 0.010
     stall_seconds: float = 10.0  # end early if route progress has not grown 2 mm in this long
     targets: tuple = ('left', 'middle', 'right')
@@ -219,9 +219,13 @@ class HybneticBranchEnv(gym.Env):
         dt = 1.0 / self.ec.control_hz
         n = max(1, int(round(dt / self.sim.model.opt.timestep)))
         contact = 0.0
+        bad0 = self.sim.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number
         for _ in range(n):
             self.sim.step()
             contact += self._side_contact()
+        # MuJoCo resets the state by itself when it goes unstable; end the episode instead of
+        # carrying on from a teleported magnet.
+        unstable = self.sim.data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number > bad0
         self.contact = contact / n
 
         new_xz = self._tracked()
@@ -259,7 +263,9 @@ class HybneticBranchEnv(gym.Env):
                 reward -= rw.r_wrong
                 terminated, outcome = True, f'wrong:{tube}'
         truncated = False
-        if not terminated:
+        if unstable:
+            terminated, truncated, outcome = False, True, 'sim_unstable'
+        elif not terminated:
             if self.sim.time >= self.ec.max_seconds:
                 truncated, outcome = True, 'timeout'
             elif self.sim.time - self.last_gain_t > self.ec.stall_seconds:
