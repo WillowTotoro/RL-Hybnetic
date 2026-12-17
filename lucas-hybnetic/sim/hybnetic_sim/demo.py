@@ -87,7 +87,7 @@ def _overlay(frame, sim, steer, pose, command, cal):
 
 def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=None,
         control_hz=25.0, video_every=2, verbose=True, linger=2.0, side_view=True,
-        follow_zoom=0.8):
+        follow_zoom=0.8, rig_view=True):
     """Run one episode; stops `linger` seconds after the tip is 15 mm into the target outlet tube."""
     sim = YTubeSim(cfg)
     steer = RouteSteering(sim)
@@ -129,9 +129,16 @@ def run(command='go left', pose_source='camera', seconds=20.0, out=None, cfg=Non
                 sim.model.cam_pos[cid] = look + follow_zoom * sim.info['side_offset']
                 mujoco.mj_camlight(sim.model, sim.data)
                 side = sim.render('side', top.shape[1], top.shape[0])
-                cv2.putText(side, '3D view', (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 1,
+                cv2.putText(side, '3D close-up', (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 1,
                             cv2.LINE_AA)
-                top = np.hstack([side, top])
+                panels = [side, top]
+                if rig_view:
+                    rig = sim.render('rig', top.shape[1], top.shape[0])
+                    cv2.putText(rig, 'REGO head: 4 rotating permanent magnets (coil off)', (12, 24),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 1, cv2.LINE_AA)
+                    panels = [rig] + panels
+                h2, w2 = top.shape[0] * 8 // 9, top.shape[1] * 8 // 9
+                top = np.hstack([cv2.resize(p, (w2, h2), interpolation=cv2.INTER_AREA) for p in panels])
             frames.append(top)
         sim.step(dt)
         st = sim.tip_state()

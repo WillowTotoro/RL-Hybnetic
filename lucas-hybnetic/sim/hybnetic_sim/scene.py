@@ -83,12 +83,25 @@ def build_model(cfg):
         f'euler="0 {-ph_cfg.get("rotation_deg", 0.0)} 0" '
         f'rgba="0.85 0.92 0.97 0.25" contype="0" conaffinity="0"/>')
 
+    # The 4 REGO permanent magnets at real size (URDF: cylinder r 77 mm, 108 mm long),
+    # spinning about T-frame z. Visual only (no contact); their angles are written from
+    # the commanded/rate-limited magnet angles every step. Red half = north side, which
+    # points along the body's +x at angle 0.
     mags = '\n'.join(
         f'''<body name="magnet{i + 1}" pos="{p[0]} {p[1]} {p[2]}">
           <joint name="magnet{i + 1}" type="hinge" axis="0 0 -1" damping="0"/>
-          <geom class="rego" type="cylinder" size="0.035 0.03" rgba="0.6 0.6 0.65 1"/>
-          <geom class="rego" type="box" pos="0.018 0 0" size="0.017 0.034 0.031" rgba="0.8 0.15 0.15 1"/>
+          <geom class="rego" type="mesh" mesh="half_magnet" rgba="0.85 0.12 0.12 1" mass="0.1"/>
+          <geom class="rego" type="mesh" mesh="half_magnet" euler="0 0 180" rgba="0.15 0.3 0.8 1" mass="0.1"/>
+          <geom class="rego" type="cylinder" size="0.012 0.062" rgba="0.75 0.75 0.78 1" mass="0.01"/>
         </body>''' for i, p in enumerate(MAGNET_POSITIONS))
+    # REGO head: two side housings around the magnet pairs, joined by a bridge on the
+    # -Y side, under the plate, so the overhead tracking camera's view stays clear.
+    # Visual only; the coil (brown) is drawn but off.
+    head = '''
+    <geom class="rego" type="box" pos="0.337 0 0" size="0.095 0.11 0.22" rgba="0.55 0.57 0.6 0.18"/>
+    <geom class="rego" type="box" pos="-0.337 0 0" size="0.095 0.11 0.22" rgba="0.55 0.57 0.6 0.18"/>
+    <geom class="rego" type="box" pos="0 -0.13 0" size="0.43 0.02 0.2" rgba="0.55 0.57 0.6 1"/>
+    <geom class="rego" type="cylinder" pos="0 -0.2 0" euler="90 0 0" size="0.09 0.05" rgba="0.72 0.5 0.25 1"/>'''
 
     n = tether['segments']
     chain_xml = _chain_xml(tether)
@@ -116,6 +129,10 @@ def build_model(cfg):
     <headlight ambient="0.5 0.5 0.5" diffuse="0.4 0.4 0.4" specular="0 0 0"/>
     <quality shadowsize="0"/>
   </visual>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.95 0.95 0.97" rgb2="0.75 0.78 0.82" width="64" height="64"/>
+    <mesh name="half_magnet" vertex="0.00000 -0.07700 -0.05400 0.00000 -0.07700 0.05400 0.01005 -0.07634 -0.05400 0.01005 -0.07634 0.05400 0.01993 -0.07438 -0.05400 0.01993 -0.07438 0.05400 0.02947 -0.07114 -0.05400 0.02947 -0.07114 0.05400 0.03850 -0.06668 -0.05400 0.03850 -0.06668 0.05400 0.04687 -0.06109 -0.05400 0.04687 -0.06109 0.05400 0.05445 -0.05445 -0.05400 0.05445 -0.05445 0.05400 0.06109 -0.04687 -0.05400 0.06109 -0.04687 0.05400 0.06668 -0.03850 -0.05400 0.06668 -0.03850 0.05400 0.07114 -0.02947 -0.05400 0.07114 -0.02947 0.05400 0.07438 -0.01993 -0.05400 0.07438 -0.01993 0.05400 0.07634 -0.01005 -0.05400 0.07634 -0.01005 0.05400 0.07700 0.00000 -0.05400 0.07700 0.00000 0.05400 0.07634 0.01005 -0.05400 0.07634 0.01005 0.05400 0.07438 0.01993 -0.05400 0.07438 0.01993 0.05400 0.07114 0.02947 -0.05400 0.07114 0.02947 0.05400 0.06668 0.03850 -0.05400 0.06668 0.03850 0.05400 0.06109 0.04687 -0.05400 0.06109 0.04687 0.05400 0.05445 0.05445 -0.05400 0.05445 0.05445 0.05400 0.04687 0.06109 -0.05400 0.04687 0.06109 0.05400 0.03850 0.06668 -0.05400 0.03850 0.06668 0.05400 0.02947 0.07114 -0.05400 0.02947 0.07114 0.05400 0.01993 0.07438 -0.05400 0.01993 0.07438 0.05400 0.01005 0.07634 -0.05400 0.01005 0.07634 0.05400 0.00000 0.07700 -0.05400 0.00000 0.07700 0.05400"/>
+  </asset>
   <default>
     <default class="wall">
       <geom type="box" rgba="{' '.join(str(v) for v in ph_cfg['rgba'])}" friction="{ph_cfg['friction']} 0.005 0.0001"
@@ -124,16 +141,18 @@ def build_model(cfg):
     <default class="rego"><geom contype="0" conaffinity="0" group="2"/></default>
   </default>
   <worldbody>
-    <geom name="backdrop" type="plane" size="0.3 0.3 0.01" pos="0 -0.03 0" zaxis="0 1 0"
+    <geom name="backdrop" type="box" size="0.21 0.004 0.27" pos="0 -0.034 0.02"
           rgba="{' '.join(str(v) for v in cfg['camera']['background'])}" contype="0" conaffinity="0"/>
     <camera name="tracker" mode="fixed" pos="{cam_pos[0]} {cam_pos[1]} {cam_pos[2]}"
             xyaxes="0 0 -1 -1 0 0" projection="orthographic" fovy="{fovy_m}"/>
     <camera name="overview" pos="0 1.25 0" xyaxes="0 0 -1 -1 0 0" fovy="36"/>
+    <camera name="rig" pos="-0.5 0.62 -0.6" xyaxes="-0.7682 0.0000 0.6402 0.3980 0.7832 0.4776" fovy="45"/>
     <camera name="side" pos="{side_pos[0]} {side_pos[1]} {side_pos[2]}" xyaxes="{side_xy}" fovy="{side_cam['fovy']}"/>
     <light name="key" pos="0.3 0.6 -0.4" dir="-0.3 -0.6 0.4" directional="true" diffuse="0.2 0.2 0.2" castshadow="false"/>
     {plate_xml}
     {tile_xml}
     {mags}
+    {head}
     <body name="feeder" pos="{base[0]} {base[1]} {base[2]}" quat="{q[0]} {q[1]} {q[2]} {q[3]}">
       <joint name="insert" type="slide" axis="1 0 0" damping="{feeder['slide_damping']}" frictionloss="{feeder['slide_friction']}" range="-0.01 {feeder['max_insertion'] + 0.01}"/>
       <geom type="box" size="0.006 0.004 0.004" pos="-0.006 0 0" rgba="0.3 0.3 0.3 1" contype="0" conaffinity="0" mass="0.05"/>
