@@ -31,7 +31,7 @@ def load_env(run, residual=True, render=False):
     return HybneticBranchEnv(ec, sim_cfg=cfg, residual=residual)
 
 
-def evaluate(run, model_path, episodes, seed=1000, residual=True):
+def evaluate(run, model_path, episodes, seed=1000, residual=True, deterministic=True):
     from stable_baselines3 import PPO
     env = load_env(run, residual=residual)
     model = PPO.load(model_path, device='cpu') if residual else None
@@ -41,7 +41,7 @@ def evaluate(run, model_path, episodes, seed=1000, residual=True):
             obs, _ = env.reset(seed=seed + k, options={'target': target})
             ret = 0.0
             while True:
-                act = model.predict(obs, deterministic=True)[0] if model else np.zeros(3)
+                act = model.predict(obs, deterministic=deterministic)[0] if model else np.zeros(3)
                 obs, r, term, trunc, info = env.step(act)
                 ret += r
                 if term or trunc:
