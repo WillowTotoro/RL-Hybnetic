@@ -123,3 +123,84 @@ The rigid single Y from the first version is kept as the `simple_y` preset. Comm
   - Gravity direction. The default assumes the phantom lies flat with the camera above it.
 - Speed is about 3× slower than real time with camera rendering. RL needs a faster
   path: no rendering in the loop, a larger time step, or MJX/Warp.
+
+## Tip-camera search: "find the red one" (2026-12-18)
+
+A planner-level task on the silicone phantom. One coloured bead sits in each outlet tube and
+exactly one of them is red. The robot sees only a forward camera on the tip magnet and has
+to steer to the red bead and declare it found. This is the lesion-search loop from
+`figures/lesion_search_overview.png`, with a colour bead standing in for the lesion.
+
+```bash
+MUJOCO_GL=egl python -m hybnetic_sim.search_demo --policy dfs --seed 150 --video search.mp4
+MUJOCO_GL=egl python -m hybnetic_sim.search_demo --policy dfs --episodes 12 --out runs/search
+python -m pytest -q test/test_search_env.py
+```
+
+| File | What it adds |
+|---|---|
+| `fluid.py` | Viscous drag in a narrow bore: annular shear, the piston effect of a magnet that nearly fills the bore, pulsatile background flow, buoyancy. |
+| `tip_camera.py` | Endoscope-style render from the tip: an LED spotlight only, tissue-coloured walls, and fog standing in for turbidity. |
+| `search_env.py` | `TipCameraSearchEnv`, a Gymnasium env with Dict obs (`image` 64×64×3 uint8, `state`) and Discrete(4) actions: left/advance, right/advance, back, stop. |
+| `search_demo.py` | Baselines: a camera-only exhaustive DFS, an oracle and random. Also evaluation and a video with the top view and tip view side by side. |
+| `config.toml` | `[fluid]`, `[tip_camera]` and `[targets]` sections, `magnets.latency`, and preset `search`: the 3 mm magnet from PPO run 5, with fluid, camera and beads switched on. |
+
+**How an episode runs.** The agent picks sub-goals and the existing `RouteSteering`
+controller carries them out in full physics at 10 Hz.
+- `--low-level-run runs/ppo5_3mm_90s` swaps in the PPO residual policy instead.
+- **Decision points** sit 5 mm before each junction, where the camera looks into both
+  branch mouths.
+- **Inside an outlet**, "advance" moves 5 mm deeper.
+- **"back"** winches the thread back with a force cap of 30 mN. It applies a gentle reverse
+  magnetic pull and wiggles forward when the magnet catches on the junction lip.
+- **Success** means stopping with the red bead between 3 mm behind and 14 mm ahead of the
+  magnet.
+
+**Domain randomisation.** Every episode redraws the following:
+- **Fluid:**
+  - viscosity, log-uniform over 1.3–12 mPa·s, around whole blood at about 4 mPa·s;
+  - density;
+  - piston fraction, from 0 to 1;
+  - flow, from −1 to 2 cm/s;
+  - pulsatility.
+- **Contact:** wall friction ±30% and tip dipole moment ±15%.
+- **Drives:** magnet speed cap of 60–220°/s and command latency of 0–120 ms.
+- **Vision:**
+  - wall colour and translucency;
+  - LED brightness;
+  - fog range of 20–90 mm and fog colour;
+  - bead size, depth (12–28 mm into the outlet), wall angle and colour jitter;
+  - sensor noise.
+- **Distractors:** each one has a 35% chance of being a hard negative (orange or magenta)
+  and a 15% chance of being missing altogether.
+
+**First results** (base controller, randomised):
+
+| Policy | Episodes | Found red | Mean sim time when found | Notes |
+|---|---|---|---|---|
+| Oracle (knows the outlet) | 6 | 6 | 12 s | Tests the low level and the stop rule. |
+| Random | 5 | 0 | – | Every episode ends in an early wrong "stop". |
+| DFS, camera only | 12 | 11 | 25 s | Left 2/2, middle 5/5, right 4/5. The miss was a stall in `mid_right` before the bead was in range. |
+
+**What the physics says.**
+- **Drag is small next to friction.** With the 3 mm magnet in the 5 mm bore at 10 mm/s and
+  4 mPa·s, shear drag is about 0.004 mN and full piston drag about 0.03 mN. The magnetic
+  pull is 1–3 mN. Viscosity starts to matter at the top of the range, with a near-occlusive
+  magnet, or against flow.
+- **The real limits are elsewhere:**
+  - field authority near the outlet ends, where the magnet stalls deep in `mid_right`;
+  - backing out across a junction, where the magnet catches on the crotch.
+
+**Caveats.**
+- **Roll is free.** The magnet is axially magnetised, so the camera image rolls freely about
+  the tube axis. "Left in the image" is not "left branch". Policies have to work out
+  direction from the scene, for example from where the lumens are, or the hardware needs a
+  roll reference.
+- **Camera size.** A 5.5–8 mm USB endoscope does not fit a 5 mm bore. The sim assumes a
+  ~1 mm chip-on-tip camera (200×200 px, ~100° FOV), or a wider phantom.
+- **Opacity.** Real whole blood is opaque within about 1 mm. The fog model assumes a saline
+  flush or a clear blood-mimicking fluid.
+- **Simplified beads.** Beads have no collision, and the tube walls are faceted tiles.
+- **Speed.** One episode costs about 20–90 s of wall time on one core, which is too slow to
+  train PPO on images directly. Two ways to train the planner: collect the decision-point
+  images once and train offline, or drop a VLM in as the planner.

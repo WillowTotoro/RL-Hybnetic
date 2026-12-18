@@ -76,8 +76,30 @@ max_speed = 0.005
 kp = 200.0
 
 [magnets]
-max_speed_deg = 220.0
+max_speed_deg = 220.0        # drive speed cap; the real limit is the inverse-solver command rate
+latency = 0.0                # s from a magnet command to the drives starting on it
 initial_deg = [0.0, 0.0, 0.0, 0.0]
+
+[fluid]                      # fluid in the tube (hybnetic_sim/fluid.py); off = dry/air as before
+enabled = false
+viscosity = 4.0e-3           # Pa s, whole blood at high shear; search_env randomises 1.3-12 mPa s
+density = 1060.0             # kg/m^3
+piston = 0.5                 # 0: fluid ahead flows freely, 1: outlet blocked (displaced fluid squeezes past the magnet)
+flow_mean = 0.0              # m/s along the tube, + = with insertion
+pulsatility = 0.0
+pulse_hz = 1.2
+
+[tip_camera]                 # forward-looking camera + LED on the magnet's front face
+enabled = false
+fovy = 100.0                 # deg; chip-on-tip modules (~1 mm, 200x200 px) are 90-120 deg
+offset = 0.0003              # m ahead of the magnet face
+led_cutoff_deg = 70.0
+led_attenuation = [0.2, 0.0, 4000.0]
+led_intensity = 1.0
+znear = 0.0002               # m
+
+[targets]                    # coloured beads for the search task (placed by search_env.py)
+count = 0
 
 [field_grid]                 # cached phasor grid of the fitted multipole model, coil off
 x = [-0.07, 0.07]
@@ -116,6 +138,14 @@ tether = { friction = 0.5 }
 
 [presets.marked_tip]         # red paint on the magnet + 8 mm dark sleeve behind it
 tip = { marker = true, body_length = 0.008 }
+
+[presets.search]             # tip-camera search: 3 mm magnet (as PPO run 5), fluid, camera, beads
+tip = { magnet_radius = 0.0015, magnet_length = 0.003, dipole_moment = 0.0219 }
+steering = { field = 0.005, pull = 0.00135, pull_turn = 0.0027 }
+fluid = { enabled = true }
+tip_camera = { enabled = true }
+targets = { count = 3 }
+feeder = { kp = 5.0 }        # winch stiffness when pulling back (kp is 0 while advancing)
 
 [presets.bore_6mm]
 phantom = { inner_radius = 0.003 }
