@@ -1,0 +1,35 @@
+{
+  "left": {
+    "outcomes": {
+      "success": 8
+    },
+    "success_rate": 1.0,
+    "mean_time_success_s": 4.199999999999915,
+    "mean_speed_mm_s": 10.087129756257191,
+    "max_speed_mm_s": 37.108326655369055,
+    "over_speed_frac": 0.4055636659120909,
+    "mean_side_contact_mN": 0.4868356525735796
+  },
+  "middle": {
+    "outcomes": {
+      "success": 8
+    },
+    "success_rate": 1.0,
+    "mean_time_success_s": 41.862499999993936,
+    "mean_speed_mm_s": 3.653566550012992,
+    "max_speed_mm_s": 37.23954432973899,
+    "over_speed_frac": 0.04738330669571576,
+    "mean_side_contact_mN": 0.664770493442483
+  },
+  "right": {
+    "outcomes": {
+      "success": 8
+    },
+    "success_rate": 1.0,
+    "mean_time_success_s": 51.91249999999254,
+    "mean_speed_mm_s": 3.0197954386040813,
+    "max_speed_mm_s": 38.21658776338662,
+    "over_speed_frac": 0.03499482297162567,
+    "mean_side_contact_mN": 0.602026227637044
+  }
+}

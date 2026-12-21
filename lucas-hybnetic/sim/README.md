@@ -215,7 +215,7 @@ controller carries them out in full physics at 10 Hz.
 ```bash
 cd lucas-hybnetic/sim
 pip install -r requirements.txt          # plus torch (the CPU build is enough)
-./train_step1.sh /path/to/ppo5_3mm_90s/final_model.zip runs/ppo6_search      # 400k steps
+./train_step1.sh        # resumes models/ppo5_3mm_90s (PPO run 5), 400k steps into runs/ppo6_search
 ```
 
 What the script does:

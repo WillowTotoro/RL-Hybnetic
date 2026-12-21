@@ -4,12 +4,13 @@
 # random magnet speed cap and command lag, and success counted 30 mm into the outlet,
 # which is past where the search beads sit (12-28 mm).
 #
-#   ./train_step1.sh /path/to/ppo5_3mm_90s/final_model.zip runs/ppo6_search [STEPS] [ENVS]
+#   ./train_step1.sh                      # resumes models/ppo5_3mm_90s, writes runs/ppo6_search
+#   ./train_step1.sh MODEL.zip OUT_DIR [STEPS] [ENVS]
 #
 # ENVS defaults to (CPU cores - 1). On Linux without a display, MUJOCO_GL=egl is set.
 set -euo pipefail
 cd "$(dirname "$0")"
-RESUME=${1:?path to PPO run 5 final_model.zip}
+RESUME=${1:-models/ppo5_3mm_90s/final_model.zip}
 OUT=${2:-runs/ppo6_search}
 STEPS=${3:-400000}
 CORES=$(python -c 'import os; print(os.cpu_count() or 2)')
