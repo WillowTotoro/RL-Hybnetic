@@ -27,9 +27,19 @@ class TipView:
     fog_start: float = 0.005                        # m
     fog_end: float = 0.06                           # m
     led_intensity: float = 1.0
+    led_rgb: tuple = (1.0, 1.0, 1.0)                # LED colour (see led_colour(kelvin))
     ambient: float = 0.04                           # weak fill so far walls are not pure black
     noise_std: float = 3.0                          # sensor noise, grey levels (0-255)
     extra: dict = field(default_factory=dict)
+
+
+def led_colour(kelvin):
+    """Approximate RGB (max 1) of a white LED at colour temperature `kelvin` (Tanner Helland fit)."""
+    t = kelvin / 100.0
+    r = 1.0 if t <= 66 else min(1.0, 1.2929 * (t - 60) ** -0.1332)
+    g = (0.3901 * np.log(t) - 0.6318) if t <= 66 else 1.1299 * (t - 60) ** -0.0755
+    b = 1.0 if t >= 66 else (0.0 if t <= 19 else 0.5432 * np.log(t - 10) - 1.1963)
+    return tuple(float(np.clip(c, 0.0, 1.0)) for c in (r, g, b))
 
 
 class TipCamera:
@@ -67,7 +77,7 @@ class TipCamera:
                 m.geom_rgba[self.hide, 3] = 0.0
             m.light_active[:] = 0
             m.light_active[self.led] = 1
-            m.light_diffuse[self.led] = v.led_intensity
+            m.light_diffuse[self.led] = v.led_intensity * np.asarray(v.led_rgb)
             # The headlight stays on only as a weak ambient fill.
             m.vis.headlight.active = 1
             m.vis.headlight.ambient[:] = v.ambient

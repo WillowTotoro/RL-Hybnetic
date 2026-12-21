@@ -50,7 +50,8 @@ from .demo import apply_overrides
 from .fluid import FluidDrag, FluidRandomisation
 from .rl_env import EnvConfig, HybneticBranchEnv, RewardWeights
 from .sim import load_config
-from .tip_camera import TipCamera, TipView
+from .scene import LESION_RING, LESION_ROUGH
+from .tip_camera import TipCamera, TipView, led_colour
 
 LEFT, RIGHT, BACK, STOP = range(4)
 ACTION_NAMES = ('left/advance', 'right/advance', 'back', 'stop')
@@ -61,6 +62,10 @@ COLOURS = {   # base RGB, before jitter
     'orange': (0.95, 0.42, 0.05), 'magenta': (0.85, 0.10, 0.55), 'black': (0.06, 0.06, 0.06),
 }
 HARD_NEGATIVES = ('orange', 'magenta')
+# task='lesion': findings defined by shape or texture, the same colour as the wall, plus flat
+# red decoys that fool a colour filter. A target is one of LESION_TARGETS.
+LESION_TARGETS = ('bump', 'rough', 'narrowing')
+LESION_KINDS = LESION_TARGETS + ('decoy',)
 
 
 @dataclass
@@ -77,11 +82,23 @@ class VisualRandomisation:
     hue_jitter: float = 0.02                   # +- on HSV hue (0-1); 0.02 = 7 deg, keeps red apart from orange/magenta
     value_jitter: float = 0.2                  # x(1 +- this) on brightness
     noise_std_range: tuple = (1.0, 6.0)
+    led_kelvin_range: tuple = (2700.0, 6500.0)  # warm to cool white LED
+    murky_prob: float = 0.0                    # chance of a murky medium (short visibility, tinted)
+    murky_fog_end_range: tuple = (0.015, 0.04)
+    murky_fog_rgb_choices: tuple = ((0.25, 0.05, 0.04), (0.22, 0.16, 0.10))
 
 
 @dataclass
 class SearchConfig:
+    task: str = 'colour'                       # 'colour': find the red bead; 'lesion': find a shape/texture lesion
     target_colour: str = 'red'
+    target_kind: str | None = None             # task='lesion': None = random from LESION_TARGETS each episode
+    decoy_prob: float = 0.5                    # task='lesion': chance a non-target outlet gets a red decoy
+    lesion_empty_prob: float = 0.2             # task='lesion': chance a non-target outlet is left empty
+    bump_radius_mm: tuple = (1.0, 1.6)
+    rough_patch_mm: tuple = (3.0, 5.0)         # side of the rough patch
+    narrowing_frac: tuple = (0.3, 0.5)         # fraction of the bore radius the band takes up
+    decoy_radius_mm: tuple = (0.8, 1.4)
     distractors: tuple = ('green', 'blue', 'yellow', 'white', 'purple', 'black')
     hard_negative_prob: float = 0.35           # chance each distractor is orange/magenta
     empty_prob: float = 0.15                   # chance a distractor outlet has no bead
@@ -184,6 +201,11 @@ class TipCameraSearchEnv(gym.Env):
             raise ValueError('config [targets] count must be >= number of outlets (use preset "search")')
         m = self.sim.model
         self.target_geoms = [m.geom(f'target{i}').id for i in range(self.n_targets)]
+        self.lesion_geoms = [{'disc': [m.geom(f'les{i}_disc').id],
+                              'ring': [m.geom(f'les{i}_ring{k}').id for k in range(LESION_RING)],
+                              'rough': [m.geom(f'les{i}_rough{k}').id for k in range(LESION_ROUGH)]}
+                             for i in range(self.n_targets)]
+        self.target_kind = None
         self.insert_act_gain = m.actuator_gainprm[0, 0]
         self.kp_winch = self.sim.cfg['feeder']['kp']
         m.actuator_forcelimited[0] = 1
@@ -192,7 +214,7 @@ class TipCameraSearchEnv(gym.Env):
         self.record = record
         self.record_every = record_every
         self.rec_cam = TipCamera(self.sim, record_size, record_size, self.cam.view) if record else None
-        n_vec = len(self.tube_names) + len(self.outlets) + 4 + 3
+        n_vec = len(self.tube_names) + len(self.outlets) + 4 + 3 + len(LESION_TARGETS)
         self.observation_space = gym.spaces.Dict({
             'image': gym.spaces.Box(0, 255, (sc.image_size, sc.image_size, 3), np.uint8),
             'state': gym.spaces.Box(-1.0, 1.0, (n_vec,), np.float32)})
@@ -231,14 +253,114 @@ class TipCameraSearchEnv(gym.Env):
         v = float(np.clip(v * (1 + rng.uniform(-vr.value_jitter, vr.value_jitter)), 0, 1))
         return colorsys.hsv_to_rgb(h, s, v)
 
+    def finding_geoms(self, tube):
+        """Geom ids that make up the finding placed in outlet `tube` (empty if none)."""
+        b = self.beads.get(tube)
+        if b is None:
+            return []
+        i = self.outlets.index(tube)
+        G = self.lesion_geoms[i]
+        return {'bead': [self.target_geoms[i]], 'bump': [self.target_geoms[i]], 'rough': G['rough'],
+                'narrowing': G['ring'], 'decoy': G['disc']}[b['kind']]
+
+    def _hide_findings(self):
+        m = self.sim.model
+        for g in self.target_geoms + [g for d in self.lesion_geoms for gs in d.values() for g in gs]:
+            m.geom_pos[g] = (0, -1.0, 0)
+            m.geom_rgba[g, 3] = 0.0
+
+    def _wall_frame(self, tube, depth):
+        """Point on the centreline `depth` into `tube`, its tangent, two normals, and arc length."""
+        line = self.phantom.tubes[tube]
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+        depth = min(depth, arc[-1] - 0.004)
+        j = int(np.clip(np.searchsorted(arc, depth), 1, len(line) - 1))
+        p, t = line[j], line[j] - line[j - 1]
+        t = t / np.linalg.norm(t)
+        e1 = np.cross(t, [0.0, 1.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(t, e1)
+        return p, t, e1, e2, float(arc[j])
+
+    @staticmethod
+    def _quat(x, y, z):
+        q = np.empty(4)
+        mujoco.mju_mat2Quat(q, np.column_stack([x, y, z]).flatten())
+        return q
+
+    def _place_lesions(self, target_outlet=None):
+        """task='lesion': one target lesion, wall-coloured; other outlets get decoys, other lesions or nothing."""
+        sc, rng, m = self.sc, self.np_random, self.sim.model
+        r_in = self.phantom.r_in
+        self.target_kind = sc.target_kind or LESION_TARGETS[rng.integers(len(LESION_TARGETS))]
+        target_outlet = target_outlet or self.outlets[rng.integers(len(self.outlets))]
+        wall = np.array(self.cam.view.wall_rgba[:3])
+        self.beads = {}
+        for i, tube in enumerate(self.outlets):
+            if tube == target_outlet:
+                kind = self.target_kind
+            elif rng.random() < sc.lesion_empty_prob:
+                continue
+            elif rng.random() < sc.decoy_prob:
+                kind = 'decoy'
+            else:
+                others = [k for k in LESION_TARGETS if k != self.target_kind]
+                kind = others[rng.integers(len(others))]
+            p, t, e1, e2, arc = self._wall_frame(tube, rng.uniform(*sc.target_depth_mm) * 1e-3)
+            ang = rng.uniform(0, 2 * math.pi)
+            radial = math.cos(ang) * e1 + math.sin(ang) * e2
+            side = np.cross(t, radial)
+            # Same colour as the wall, a touch darker/lighter so the shading is not identical.
+            tint = np.clip(wall * rng.uniform(0.92, 1.08), 0, 1)
+            G = self.lesion_geoms[i]
+            if kind == 'bump':
+                g = self.target_geoms[i]
+                r = rng.uniform(*sc.bump_radius_mm) * 1e-3
+                m.geom_pos[g] = p + (r_in + 0.1 * r) * radial      # most of the dome inside the lumen
+                m.geom_size[g, 0] = r
+                m.geom_rgba[g] = (*tint, 1.0)
+                pos = m.geom_pos[g].copy()
+            elif kind == 'rough':
+                half = 0.5 * rng.uniform(*sc.rough_patch_mm) * 1e-3
+                for g in G['rough']:
+                    r = rng.uniform(0.25, 0.5) * 1e-3
+                    u, v = rng.uniform(-half, half, 2)
+                    rad = math.cos(ang + v / r_in) * e1 + math.sin(ang + v / r_in) * e2
+                    m.geom_pos[g] = p + u * t + (r_in + 0.2 * r) * rad
+                    m.geom_size[g, 0] = r
+                    m.geom_rgba[g] = (*np.clip(tint * rng.uniform(0.85, 1.1), 0, 1), 1.0)
+                pos = p + r_in * radial
+            elif kind == 'narrowing':
+                frac = rng.uniform(*sc.narrowing_frac)
+                thick = frac * r_in
+                length = rng.uniform(3.0, 6.0) * 1e-3
+                n = len(G['ring'])
+                for k, g in enumerate(G['ring']):
+                    a = 2 * math.pi * k / n
+                    rad = math.cos(a) * e1 + math.sin(a) * e2
+                    tang = np.cross(t, rad)
+                    m.geom_pos[g] = p + (r_in - 0.5 * thick) * rad
+                    m.geom_quat[g] = self._quat(rad, tang, t)
+                    m.geom_size[g] = (0.5 * thick, 1.15 * math.pi * (r_in - thick) / n + 0.5 * thick, 0.5 * length)
+                    m.geom_rgba[g] = (*tint, 1.0)
+                pos = p.copy()
+            else:                                                   # flat red decoy painted on the wall
+                g = G['disc'][0]
+                r = rng.uniform(*sc.decoy_radius_mm) * 1e-3
+                m.geom_pos[g] = p + (r_in - 0.00006) * radial
+                m.geom_quat[g] = self._quat(side, t, radial)        # disc axis along the wall normal
+                m.geom_size[g, :2] = (r, 0.00005)
+                m.geom_rgba[g] = (*self._jitter(COLOURS['red']), 1.0)
+                pos = m.geom_pos[g].copy()
+            self.beads[tube] = {'colour': kind, 'kind': kind, 'arc': arc, 'pos': pos}
+        self.red_outlet = target_outlet
+
     def _place_beads(self, red_outlet=None):
         sc, rng, m, ph = self.sc, self.np_random, self.sim.model, self.phantom
+        self.target_kind = None
         k = rng.integers(len(self.outlets))
         red_outlet = red_outlet or self.outlets[k]
         self.beads = {}
-        for g in self.target_geoms:
-            m.geom_pos[g] = (0, -1.0, 0)
-            m.geom_rgba[g, 3] = 0.0
         for i, tube in enumerate(self.outlets):
             if tube == red_outlet:
                 name = sc.target_colour
@@ -265,7 +387,8 @@ class TipCameraSearchEnv(gym.Env):
             m.geom_pos[g] = p + (ph.r_in + 0.3 * r) * radial
             m.geom_size[g, 0] = r
             m.geom_rgba[g] = (*(self._jitter(COLOURS[name]) if sc.randomise else COLOURS[name]), 1.0)
-            self.beads[tube] = {'colour': name, 'arc': float(arc[j]), 'pos': m.geom_pos[g].copy()}
+            self.beads[tube] = {'colour': name, 'kind': 'bead', 'arc': float(arc[j]),
+                                'pos': m.geom_pos[g].copy()}
         self.red_outlet = red_outlet
 
     def _randomise_world(self):
@@ -277,13 +400,16 @@ class TipCameraSearchEnv(gym.Env):
             self.sim.command_latency = float(rng.uniform(*sc.latency_range))
             h = rng.uniform(*vr.wall_hue_range) % 1.0
             wall = colorsys.hsv_to_rgb(h, rng.uniform(*vr.wall_sat_range), rng.uniform(*vr.wall_val_range))
-            fog_end = rng.uniform(*vr.fog_end_range)
+            murky = rng.random() < vr.murky_prob
+            fog_end = rng.uniform(*(vr.murky_fog_end_range if murky else vr.fog_end_range))
+            fogs = vr.murky_fog_rgb_choices if murky else vr.fog_rgb_choices
+            kelvin = rng.uniform(*vr.led_kelvin_range)
             self.cam.view = TipView(
                 wall_rgba=(*wall, rng.uniform(*vr.wall_alpha_range)),
-                fog_rgb=vr.fog_rgb_choices[rng.integers(len(vr.fog_rgb_choices))],
+                fog_rgb=fogs[rng.integers(len(fogs))],
                 fog_start=0.2 * fog_end, fog_end=fog_end,
-                led_intensity=rng.uniform(*vr.led_range),
-                noise_std=rng.uniform(*vr.noise_std_range))
+                led_intensity=rng.uniform(*vr.led_range), led_rgb=led_colour(kelvin),
+                noise_std=rng.uniform(*vr.noise_std_range), extra={'led_kelvin': kelvin, 'murky': murky})
         else:
             self.cam.view = TipView()
         if self.rec_cam is not None:
@@ -302,12 +428,16 @@ class TipCameraSearchEnv(gym.Env):
             last[self.last_action] = 1
         extra = [float(self.skill_failed), min(1.0, self.sim.time / sc.max_seconds),
                  min(1.0, self.decisions / sc.max_decisions)]
-        state = np.concatenate([tube_oh, visited, last, extra]).astype(np.float32)
+        kind = np.zeros(len(LESION_TARGETS))
+        if self.target_kind in LESION_TARGETS:
+            kind[LESION_TARGETS.index(self.target_kind)] = 1
+        state = np.concatenate([tube_oh, visited, last, extra, kind]).astype(np.float32)
         return {'image': img, 'state': state}
 
     def _info(self):
         return {'tube': self.cur, 'red_outlet': self.red_outlet,
                 'beads': {k: v['colour'] for k, v in self.beads.items()},
+                'target': self.target_kind or self.sc.target_colour,
                 'fluid': self.sim.fluid.describe(), 'sim_time': self.sim.time,
                 'visited': sorted(self.visited), 'decisions': self.decisions}
 
@@ -468,7 +598,11 @@ class TipCameraSearchEnv(gym.Env):
         options = options or {}
         self.low.np_random = self.np_random          # one RNG drives every randomisation
         self._randomise_world()
-        self._place_beads(options.get('red_outlet'))
+        self._hide_findings()
+        if self.sc.task == 'lesion':
+            self._place_lesions(options.get('red_outlet'))
+        else:
+            self._place_beads(options.get('red_outlet'))
         self.cur = self.root
         route = self._route_through(self.root)
         self.low.reset(seed=None, options={'target': route})
@@ -556,6 +690,7 @@ class TipCameraSearchEnv(gym.Env):
             info['episode_stats'] = {'outcome': self.outcome, 'success': self.outcome == 'success',
                                      'sim_time': self.sim.time, 'decisions': self.decisions,
                                      'red_outlet': self.red_outlet,
+                                     'target': self.target_kind or sc.target_colour,
                                      'viscosity_mPa_s': self.sim.fluid.p.viscosity * 1e3}
         return obs, float(reward), terminated, truncated, info
 

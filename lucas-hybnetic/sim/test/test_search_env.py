@@ -86,3 +86,21 @@ def test_tip_camera_sees_red_bead_up_close(search_env):
         assert red1 > max(red0, 1e-3)
     finally:
         env.sc.randomise = True
+
+
+def test_lesion_task_places_wall_coloured_target_and_decoys():
+    from hybnetic_sim.search_env import LESION_TARGETS, SearchConfig, TipCameraSearchEnv
+    env = TipCameraSearchEnv(SearchConfig(task='lesion', decoy_prob=1.0, lesion_empty_prob=0.0))
+    try:
+        for seed in range(3):
+            obs, info = env.reset(seed=seed, options={'red_outlet': 'mid_right'})
+            assert env.observation_space.contains(obs)
+            assert info['target'] in LESION_TARGETS
+            assert info['beads']['mid_right'] == info['target']
+            assert all(k == 'decoy' for t, k in info['beads'].items() if t != 'mid_right')
+            g = env.finding_geoms('mid_right')[0]
+            wall = np.array(env.cam.view.wall_rgba[:3])
+            assert np.allclose(env.sim.model.geom_rgba[g, :3], wall, atol=0.25 * wall.max())
+            assert obs['state'][-len(LESION_TARGETS):].sum() == 1
+    finally:
+        env.close()

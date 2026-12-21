@@ -17,6 +17,8 @@ MAGNET_POSITIONS = np.array([
 ])
 
 TETHER_PREFIX = 'T'
+LESION_RING = 16      # boxes that make a narrowing (stenosis) band
+LESION_ROUGH = 24     # small spheres that make a rough patch
 TIP_BODY = f'{TETHER_PREFIX}B_last'
 
 
@@ -217,6 +219,16 @@ def build_model(cfg):
         spec.worldbody.add_geom(name=f'target{i}', type=mujoco.mjtGeom.mjGEOM_SPHERE,
                                 size=[0.001, 0, 0], pos=[0, -1.0, 0], rgba=[1, 0, 0, 1],
                                 contype=0, conaffinity=0, group=1)
+        # Shape/texture lesions (search_env task='lesion'): visual only, no contact.
+        hid = dict(pos=[0, -1.0, 0], rgba=[1, 1, 1, 0], contype=0, conaffinity=0, group=1)
+        spec.worldbody.add_geom(name=f'les{i}_disc', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                                size=[0.001, 0.00005, 0], **hid)
+        for k in range(LESION_RING):
+            spec.worldbody.add_geom(name=f'les{i}_ring{k}', type=mujoco.mjtGeom.mjGEOM_BOX,
+                                    size=[0.0005, 0.0005, 0.002], **hid)
+        for k in range(LESION_ROUGH):
+            spec.worldbody.add_geom(name=f'les{i}_rough{k}', type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                                    size=[0.0004, 0, 0], **hid)
     model = spec.compile()
     if tc.get('enabled', False):
         # Near clip is relative to the model extent (~0.5 m here); the camera sits mm from walls.

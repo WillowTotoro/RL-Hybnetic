@@ -249,3 +249,23 @@ The labels come for free from the sim:
 - the episode's fluid and lighting.
 
 The output is `data/frames/frames_w<k>.npz`, which holds the images and the label arrays, plus a `.csv` of the labels.
+
+## Lesion task (shape and texture, not colour)
+
+`SearchConfig(task='lesion')` swaps the coloured beads for findings painted the same colour as the
+wall, so a colour filter cannot pick them out:
+
+- `bump`: a raised dome on the wall (1.0 to 1.6 mm radius)
+- `rough`: a 3 to 5 mm patch of small nodules
+- `narrowing`: a band that closes 30 to 50 % of the bore radius (visual only, it has no collision)
+- `decoy`: a flat red disc painted on the wall; never the target
+
+Each episode asks for one of bump / rough / narrowing (one-hot in `obs['state']`, `info['target']`).
+The LED colour temperature is randomised 2700 to 6500 K, and `visual.murky_prob` (default 0) adds a
+murky medium. Try it:
+
+    python -m hybnetic_sim.search_demo --task lesion --policy oracle --episodes 6
+    python -m hybnetic_sim.search_demo --task lesion --policy dfs   --episodes 6   # colour-filter baseline
+    python -m hybnetic_sim.collect_frames --task lesion --episodes 200 --worker 0 --out data/frames_lesion
+
+The frame collector adds `target`, `px_target`, `px_decoy`, `px_other`, `led_kelvin` and `murky`.
