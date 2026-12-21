@@ -151,7 +151,9 @@ controller carries them out in full physics at 10 Hz.
 - **Decision points** sit 5 mm before each junction, where the camera looks into both
   branch mouths.
 - **Inside an outlet**, "advance" moves 5 mm deeper.
-- **"back"** winches the thread back with a force cap of 30 mN. It applies a gentle reverse
+- **"back"** is done by hand by default (`manual_retract`): the operator pulls the tether
+  out, and the tip restarts at the decision point before the previous junction, charged
+  10 s. With `manual_retract=False` it is simulated instead: the winch pulls the thread back with a force cap of 30 mN. It applies a gentle reverse
   magnetic pull and wiggles forward when the magnet catches on the junction lip.
 - **Success** means stopping with the red bead between 3 mm behind and 14 mm ahead of the
   magnet.
@@ -168,7 +170,7 @@ controller carries them out in full physics at 10 Hz.
 - **Vision:**
   - wall colour and translucency;
   - LED brightness;
-  - fog range of 20–90 mm and fog colour;
+  - fog range of 80–200 mm (clear fluid; use 20–90 mm with reddish fog for turbid fluid);
   - bead size, depth (12–28 mm into the outlet), wall angle and colour jitter;
   - sensor noise.
 - **Distractors:** each one has a 35% chance of being a hard negative (orange or magenta)
@@ -180,7 +182,8 @@ controller carries them out in full physics at 10 Hz.
 |---|---|---|---|---|
 | Oracle (knows the outlet) | 6 | 6 | 12 s | Tests the low level and the stop rule. |
 | Random | 5 | 0 | – | Every episode ends in an early wrong "stop". |
-| DFS, camera only | 12 | 11 | 25 s | Left 2/2, middle 5/5, right 4/5. The miss was a stall in `mid_right` before the bead was in range. |
+| DFS, camera only, manual pull-back, clear fluid | 12 | 10 | 34 s | Both misses: the magnet stalls deep in `mid_right` before the bead is in range. |
+| DFS, camera only, simulated winch, turbid fluid | 12 | 11 | 25 s | Left 2/2, middle 5/5, right 4/5. The miss was a stall in `mid_right` before the bead was in range. |
 
 **What the physics says.**
 - **Drag is small next to friction.** With the 3 mm magnet in the 5 mm bore at 10 mm/s and

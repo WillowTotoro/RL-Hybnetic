@@ -70,8 +70,10 @@ class VisualRandomisation:
     wall_val_range: tuple = (0.55, 0.85)
     wall_alpha_range: tuple = (0.85, 1.0)
     led_range: tuple = (0.5, 1.0)
-    fog_end_range: tuple = (0.02, 0.09)        # m, visibility in the medium
-    fog_rgb_choices: tuple = ((0.25, 0.05, 0.04), (0.08, 0.03, 0.03), (0.35, 0.30, 0.28))
+    # Clear fluid (saline / clear glycerol mix): visibility is set by the LED's reach, not turbidity.
+    # For a turbid or blood-tinted medium use e.g. (0.02, 0.09) and reddish fog colours.
+    fog_end_range: tuple = (0.08, 0.20)        # m, visibility in the medium
+    fog_rgb_choices: tuple = ((0.05, 0.05, 0.06), (0.10, 0.09, 0.08))
     hue_jitter: float = 0.02                   # +- on HSV hue (0-1); 0.02 = 7 deg, keeps red apart from orange/magenta
     value_jitter: float = 0.2                  # x(1 +- this) on brightness
     noise_std_range: tuple = (1.0, 6.0)
@@ -97,6 +99,10 @@ class SearchConfig:
     skill_timeout: float = 25.0                # s simulated
     retract_speed: float = 0.004               # m/s winch speed when backing out
     retract_pull: float = 0.5                  # backward magnetic pull while backing out, x steering pull
+    # BACK by hand: the operator pulls the tether out and the tip restarts from the decision
+    # point before the previous junction (no back-out physics). False = simulate the winch.
+    manual_retract: bool = True
+    manual_retract_cost_s: float = 10.0       # simulated seconds charged for a manual pull-back
     winch_force_max: float = 0.03              # N, tension limit of the winch
     junction_tolerance_mm: float = 3.5         # a backed-out magnet stuck this far past the junction counts as there
     wiggle_after: float = 1.5                  # s without backward progress before a wiggle
@@ -394,6 +400,37 @@ class TipCameraSearchEnv(gym.Env):
         self._resync(route)
         return ok
 
+    def _manual_retract(self, tube):
+        """Operator pulls the tether back: restart at the entry and re-drive to `tube`'s decision point.
+
+        The physics of this re-drive is not part of the decision (no frames, no stall), and the
+        clock is set to the time before the pull-back plus `manual_retract_cost_s`. Friction,
+        dipole moment and fluid stay as drawn for this episode.
+        """
+        sim, low = self.sim, self.low
+        t_resume = sim.time + self.sc.manual_retract_cost_s
+        fric, moment = sim.model.geom_friction.copy(), sim.moment
+        path = self.phantom.routes[self._route_through(tube)]
+        route = self._route_through(tube)
+        low.reset(seed=None, options={'target': route})
+        sim.model.geom_friction[:] = fric
+        sim.moment = moment
+        rec, self.record = self.record, False
+        timeout, self.sc.skill_timeout = self.sc.skill_timeout, 60.0
+        try:
+            ok = True
+            for t in path[:path.index(tube) + 1]:
+                if self.children[t]:
+                    ok = self._advance(route, self._decision_s(route, t))
+                    if not ok:
+                        break
+        finally:
+            self.record = rec
+            self.sc.skill_timeout = timeout
+        sim.data.time = t_resume
+        self._resync(route)
+        return ok
+
     def _wiggle(self, route, n):
         """Slack the winch and let the base controller pull forward for `wiggle_time`."""
         sim, low = self.sim, self.low
@@ -494,8 +531,11 @@ class TipCameraSearchEnv(gym.Env):
             else:
                 route = self.low.target
                 s_goal = self._decision_s(route, par)
-                s_ok = s_goal + (sc.decision_back_mm + sc.junction_tolerance_mm) * 1e-3
-                ok = self._retreat(route, s_goal, s_ok)
+                if sc.manual_retract:
+                    ok = self._manual_retract(par)
+                else:
+                    s_ok = s_goal + (sc.decision_back_mm + sc.junction_tolerance_mm) * 1e-3
+                    ok = self._retreat(route, s_goal, s_ok)
                 if ok:
                     self.cur = par
                 else:
