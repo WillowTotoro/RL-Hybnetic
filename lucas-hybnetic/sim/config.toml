@@ -1,0 +1,130 @@
+# HybNetic tube-phantom MuJoCo demo: every physical number lives here.
+# Units are SI (metres, seconds, tesla, A m^2) except tube centrelines (mm).
+# All positions are in the field model's T frame (workspace centre, `rego_link` axes):
+# the magnets sit at x = +-0.337 m, z = +-0.105 m and spin about z; the tracker's
+# image plane is X-Z. Values marked PLACEHOLDER are guesses until measured.
+
+[sim]
+timestep = 5e-4
+gravity = [0.0, -9.81, 0.0]  # PLACEHOLDER: plate lying flat, camera above it looking down -Y
+
+[phantom]
+# Willow's bench phantom (photo 2026-12-16): silicone tube, 5 mm bore, 8 mm OD, fixed to an
+# acrylic plate, with two Y-junctions in series. Centrelines traced from the photo with the
+# plate taken as 200 mm long (PLACEHOLDER scale and placement: plate centred on the
+# workspace centre, long side along Z, entry at -Z).
+inner_radius = 0.0025
+wall = 0.0015
+ring_spacing = 0.003         # m between wall-tile rings
+tiles_per_ring = 12
+crotch_cut = 1.0             # x wall: trims blunt tile ends at each crotch
+friction = 0.2               # PLACEHOLDER: wetted silicone; dry is 0.5-1 (preset dry)
+rgba = [0.93, 0.86, 0.52, 0.45]
+plate_size = [0.20, 0.155]   # m along Z, X (drawn only, no contact)
+plate_centre = [0.0, 0.0]    # m, (X, Z), before offset
+# PLACEHOLDER placement under the head (robot log not available yet). Shifting the plate
+# 45 mm toward +Z puts junction 1 near z = -40 mm, where the field can push the magnet
+# toward either branch; centred (offset 0) junction 1 sits too close to the -Z magnets.
+offset = [0.0, 0.045]        # m, (X, Z)
+rotation_deg = 0.0
+
+[phantom.tubes]              # [X, Z] points in mm, start -> end (photo seen from above:
+                             # its left is +X, because the camera image right is -X)
+trunk = [[2.5, -130.0], [4.1, -97.5], [4.4, -85.0]]
+left = [[4.4, -85.0], [13.1, -62.5], [24.4, -35.0], [38.1, -3.8], [49.4, 27.5],
+        [56.9, 58.8], [58.8, 83.8], [57.5, 103.8]]
+mid = [[4.4, -85.0], [-3.1, -68.8], [-13.1, -46.2], [-21.9, -22.5], [-26.2, -5.0], [-27.5, 5.0]]
+mid_left = [[-27.5, 5.0], [-20.6, 20.0], [-10.6, 45.0], [-1.9, 73.8], [1.2, 92.5], [1.2, 103.8]]
+mid_right = [[-27.5, 5.0], [-34.4, 20.0], [-45.6, 45.0], [-54.4, 68.8], [-58.1, 90.0], [-58.8, 95.0]]
+
+[phantom.routes]             # outlet name -> tubes from the entry
+left = ["trunk", "left"]
+middle = ["trunk", "mid", "mid_left"]
+right = ["trunk", "mid", "mid_right"]
+
+[tether]                     # PLACEHOLDER: a thin string, very floppy, cannot push
+length = 0.30
+radius = 0.0003 
+segments = 30
+youngs_modulus = 2e8         # Pa (effective, braided thread)
+shear_modulus = 1e8
+density = 1150.0
+damping = 2e-6
+friction = 0.2
+rgba = [0.95, 0.95, 0.95, 1.0]
+
+[tip]                        # bare 4 mm x 5 mm magnet, axis along the string
+magnet_radius = 0.002
+magnet_length = 0.005
+magnet_density = 7500.0
+dipole_moment = 0.065        # A m^2, PLACEHOLDER: N45 cylinder, ~Br/mu0 * volume
+dipole_sign = 1.0            # +1: moment points away from the string (confirm with a compass)
+rgba = [0.33, 0.33, 0.36, 1.0]
+marker = false               # true: red paint on the magnet (tracking aid)
+body_length = 0.0            # >0: dark sleeve behind the magnet (tracking aid), m
+body_radius = 0.0015
+
+[feeder]
+# "magnet": nothing pushes; the string trails freely and only the field gradient pulls the
+# magnet in. "stage": a servoed slider pushes the string base.
+mode = "magnet"
+slide_damping = 0.05         # N s/m, drag of the string where it enters
+slide_friction = 0.0001      # N
+start_insertion = 0.0        # m; at 0 the magnet sits 20 mm inside the entry
+max_insertion = 0.35
+max_speed = 0.005
+kp = 200.0
+
+[magnets]
+max_speed_deg = 220.0
+initial_deg = [0.0, 0.0, 0.0, 0.0]
+
+[field_grid]                 # cached phasor grid of the fitted multipole model, coil off
+x = [-0.07, 0.07]
+y = [-0.006, 0.006]
+z = [-0.10, 0.17]
+spacing = 0.002
+
+[camera]                     # orthographic view along -Y, image rows = X, columns = -Z
+width = 720
+height = 540
+px_per_mm = 2.3
+distance = 0.3
+centre = [0.0, 0.0, 0.033]
+background = [0.86, 0.78, 0.64, 1.0]   # wooden table seen through the plate
+
+[side_camera]                # oblique 3D view used in demo videos
+target = [0.0, 0.0, 0.035]
+offset = [-0.16, 0.22, -0.26]
+fovy = 32
+
+[steering]
+field = 0.015                # T, field magnitude asked of the allocation
+pull = 0.004                 # N, forward pull asked of the gradient
+k_lead = 0.0                 # no lead: in a tight bore extra torque wedges the magnet
+max_lead = 1.047             # rad
+lookahead = 0.006            # m along the route for the wanted heading (after a junction)
+turn_after = 0.002           # m past a junction before the field turns into the branch
+pull_turn = 0.008            # N, pull asked while crossing a junction mouth
+outlet_depth = 0.005         # m into the last tube of the route that counts as arrived
+turn_zone = 0.010            # m past the junction where pull_turn applies
+
+# Variants: `python -m hybnetic_sim.demo --preset wet`, or `--set phantom.friction=0.3`.
+[presets.dry]                # dry silicone: the magnet stalls well before the outlets
+phantom = { friction = 0.5 }
+tether = { friction = 0.5 }
+
+[presets.marked_tip]         # red paint on the magnet + 8 mm dark sleeve behind it
+tip = { marker = true, body_length = 0.008 }
+
+[presets.bore_6mm]
+phantom = { inner_radius = 0.003 }
+
+[presets.simple_y]           # the earlier single rigid Y-tube (8 mm bore, +-30 deg)
+camera = { px_per_mm = 2.645, centre = [0.0, 0.0, -0.03], background = [0.97, 0.97, 0.97, 1.0] }
+phantom = { inner_radius = 0.004, wall = 0.002, friction = 0.15, plate_size = [0.0, 0.0], rgba = [0.75, 0.85, 0.95, 0.12], tubes = { trunk = [[0.0, -90.0], [0.0, 0.0]], left = [[0.0, 0.0], [-30.0, 52.0]], right = [[0.0, 0.0], [30.0, 52.0]] }, routes = { left = ["trunk", "left"], right = ["trunk", "right"] } }
+tip = { magnet_radius = 0.003, magnet_length = 0.002, dipole_moment = 0.055, marker = true, body_length = 0.010 }
+tether = { length = 0.20, radius = 0.0005, segments = 40, youngs_modulus = 5e7, damping = 2e-5, friction = 0.15, rgba = [0.15, 0.15, 0.15, 1.0] }
+steering = { lookahead = 0.0, turn_after = -0.01, turn_zone = -0.01 }
+side_camera = { target = [0.0, 0.0, -0.025], offset = [-0.12, 0.16, -0.2], fovy = 32 }
+feeder = { start_insertion = 0.0 }
