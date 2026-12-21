@@ -36,7 +36,14 @@ from pathlib import Path
 
 import numpy as np
 
-from .search_demo import colour_blobs
+
+def colour_blobs(img_rgb):
+    """Same red filter as search_demo.colour_blobs; copied so this script needs no MuJoCo."""
+    import cv2
+    hsv = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2HSV)
+    h, s, v = hsv[..., 0].astype(int), hsv[..., 1].astype(int), hsv[..., 2].astype(int)
+    red = (s > 170) & (v > 70) & ((h <= 6) | (h >= 173))
+    return red.mean(), None
 
 TARGET_TEXT = {
     'bump': 'a bump',
