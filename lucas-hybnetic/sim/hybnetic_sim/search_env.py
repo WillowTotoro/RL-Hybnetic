@@ -85,8 +85,8 @@ class SearchConfig:
     distractors: tuple = ('green', 'blue', 'yellow', 'white', 'purple', 'black')
     hard_negative_prob: float = 0.35           # chance each distractor is orange/magenta
     empty_prob: float = 0.15                   # chance a distractor outlet has no bead
-    target_depth_mm: tuple = (12.0, 28.0)      # bead position along the outlet tube (deeper is past
-                                               # where the 3 mm magnet can still be pulled)
+    target_depth_mm: tuple = (8.0, 18.0)       # bead position along the outlet tube; the far-right
+                                               # outlet has too little pull to reach much deeper
     bead_radius_mm: tuple = (0.8, 1.3)
     image_size: int = 64
     control_hz: float = 10.0

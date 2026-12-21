@@ -171,7 +171,7 @@ controller carries them out in full physics at 10 Hz.
   - wall colour and translucency;
   - LED brightness;
   - fog range of 80–200 mm (clear fluid; use 20–90 mm with reddish fog for turbid fluid);
-  - bead size, depth (12–28 mm into the outlet), wall angle and colour jitter;
+  - bead size, depth (8–18 mm into the outlet), wall angle and colour jitter;
   - sensor noise.
 - **Distractors:** each one has a 35% chance of being a hard negative (orange or magenta)
   and a 15% chance of being missing altogether.
@@ -215,13 +215,13 @@ controller carries them out in full physics at 10 Hz.
 ```bash
 cd lucas-hybnetic/sim
 pip install -r requirements.txt          # plus torch (the CPU build is enough)
-./train_step1.sh        # resumes models/ppo5_3mm_90s (PPO run 5), 400k steps into runs/ppo6_search
+./train_step1.sh        # resumes models/ppo5_3mm_90s (PPO run 5), 400k steps into runs/ppo7_search
 ```
 
 What the script does:
 - **Randomises the fluid:** viscosity is log-uniform over 1.3–12 mPa·s, plus the piston fraction, flow and pulse (`--randomise-fluid`).
 - **Randomises the drives:** a magnet speed cap of 60–220°/s and a command lag of 0–120 ms (`--randomise-drives`).
-- **Counts success later:** at 30 mm into the outlet, past the search beads, instead of 5 mm (`--success-depth-mm 30`).
+- **Counts success at 5 mm into the outlet** (`--success-depth-mm 5`). Run 6 used 30 mm and failed on the far-right outlet: the pull there is only 1.6–2.0 mN, so the magnet stalls 5–8 mm in. With all randomisation on, PPO run 5 reached 5 mm on the right 16/16 times. The beads now sit 8–18 mm deep, within the camera's stop window (up to 14 mm ahead) from there.
 - **Evaluates at the end:** it writes `eval.json` and `learning_curves.png` into the run folder.
 
 The observation and action spaces are unchanged, so `--resume` continues run 5's network. It
