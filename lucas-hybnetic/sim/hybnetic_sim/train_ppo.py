@@ -101,6 +101,10 @@ def main():
     ap.add_argument('--max-seconds', type=float, default=None, help='episode time limit (default 45 s)')
     ap.add_argument('--randomise-fluid', action='store_true',
                     help='fluid drag with viscosity randomised around normal blood (fluid.py)')
+    ap.add_argument('--fluid-viscosity', type=float, nargs=2, default=None, metavar=('LO', 'HI'),
+                    help='with --randomise-fluid: viscosity range in mPa s, log-uniform (default 1.3 12)')
+    ap.add_argument('--fluid-density', type=float, nargs=2, default=None, metavar=('LO', 'HI'),
+                    help='with --randomise-fluid: density range in kg/m^3 (default 1000 1100)')
     ap.add_argument('--randomise-drives', action='store_true',
                     help='random magnet speed cap (60-220 deg/s) and command lag (0-120 ms) per episode')
     ap.add_argument('--success-depth-mm', type=float, default=None,
@@ -120,6 +124,10 @@ def main():
         ec.field_scale_min = a.field_scale_min
     ec.randomise_fluid = a.randomise_fluid
     ec.randomise_drives = a.randomise_drives
+    if a.fluid_viscosity:
+        ec.fluid_viscosity_range = tuple(a.fluid_viscosity)
+    if a.fluid_density:
+        ec.fluid_density_range = tuple(a.fluid_density)
     if a.success_depth_mm is not None:
         ec.success_depth = a.success_depth_mm * 1e-3
     log_std = a.log_std_init if a.log_std_init is not None else (-1.0 if a.mode == 'residual' else -0.5)
