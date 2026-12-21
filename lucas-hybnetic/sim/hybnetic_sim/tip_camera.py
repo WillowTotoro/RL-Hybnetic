@@ -51,6 +51,7 @@ class TipCamera:
                 pass
         self.hide = np.array(hide, int)
         self.view = view or TipView()
+        self._seg = None
 
     def render(self, rng=None):
         m, d = self.sim.model, self.sim.data
@@ -85,5 +86,39 @@ class TipCamera:
                           0, 255).astype(np.uint8)
         return img
 
+    def segmentation(self):
+        """(H, W) geom id seen at each pixel from the tip camera, -1 for nothing. Ignores fog and light."""
+        if self._seg is None:
+            self._seg = mujoco.Renderer(self.sim.model, self.height, self.width)
+            self._seg.enable_segmentation_rendering()
+        m = self.sim.model
+        saved = m.geom_rgba[self.hide, 3].copy() if len(self.hide) else None
+        if len(self.hide):
+            m.geom_rgba[self.hide, 3] = 0.0
+        try:
+            self._seg.update_scene(self.sim.data, camera=self.cam_id)
+            seg = self._seg.render()
+        finally:
+            if saved is not None:
+                m.geom_rgba[self.hide, 3] = saved
+        ids = seg[..., 0].astype(np.int32)
+        ids[seg[..., 1] != int(mujoco.mjtObj.mjOBJ_GEOM)] = -1
+        return ids
+
+    def roll(self):
+        """Camera roll, rad: angle from 'world up projected on the image plane' to the image's up axis."""
+        d = self.sim.data
+        r = d.cam_xmat[self.cam_id].reshape(3, 3)       # columns: image right, image up, -view
+        view = -r[:, 2]
+        g = np.asarray(self.sim.cfg['sim']['gravity'], float)
+        up = -g / max(np.linalg.norm(g), 1e-9)
+        up_p = up - (up @ view) * view
+        if np.linalg.norm(up_p) < 1e-6:
+            return 0.0
+        up_p /= np.linalg.norm(up_p)
+        return float(np.arctan2(up_p @ r[:, 0], up_p @ r[:, 1]))
+
     def close(self):
         self.renderer.close()
+        if self._seg is not None:
+            self._seg.close()

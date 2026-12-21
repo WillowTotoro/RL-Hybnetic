@@ -207,3 +207,45 @@ controller carries them out in full physics at 10 Hz.
 - **Speed.** One episode costs about 20–90 s of wall time on one core, which is too slow to
   train PPO on images directly. Two ways to train the planner: collect the decision-point
   images once and train offline, or drop a VLM in as the planner.
+
+## Training plan for the search task (2026-12-21)
+
+**Step 1: retrain the low-level PPO.** Train on your own machine, starting from PPO run 5.
+
+```bash
+cd lucas-hybnetic/sim
+pip install -r requirements.txt          # plus torch (the CPU build is enough)
+./train_step1.sh /path/to/ppo5_3mm_90s/final_model.zip runs/ppo6_search      # 400k steps
+```
+
+What the script does:
+- **Randomises the fluid:** viscosity is log-uniform over 1.3–12 mPa·s, plus the piston fraction, flow and pulse (`--randomise-fluid`).
+- **Randomises the drives:** a magnet speed cap of 60–220°/s and a command lag of 0–120 ms (`--randomise-drives`).
+- **Counts success later:** at 30 mm into the outlet, past the search beads, instead of 5 mm (`--success-depth-mm 30`).
+- **Evaluates at the end:** it writes `eval.json` and `learning_curves.png` into the run folder.
+
+The observation and action spaces are unchanged, so `--resume` continues run 5's network. It
+uses all CPU cores but one; pass the env count as the 4th argument to change that.
+
+**Watch** `episodes.csv` while it trains. Target: success on the right outlet ≥ 90%. Both search misses were stalls there.
+
+**Step 2: collect labelled tip-camera frames.** This runs alongside step 1.
+
+```bash
+for w in 0 1 2 3; do python -m hybnetic_sim.collect_frames --episodes 50 --worker $w --out data/frames & done
+```
+
+How it collects:
+- Each worker runs the fully randomised search env with the camera-only DFS policy.
+- 15% of decisions are random, so wrong branches and early stops show up too.
+- It saves the 64×64 tip image the planner sees, and skips frames where the tip has not moved.
+
+The labels come for free from the sim:
+- the tube the tip is in, and where the red bead is;
+- whether STOP would count as success here;
+- the distance to the bead ahead;
+- the pixels of each bead colour in view, from a segmentation render;
+- the camera roll;
+- the episode's fluid and lighting.
+
+The output is `data/frames/frames_w<k>.npz`, which holds the images and the label arrays, plus a `.csv` of the labels.
