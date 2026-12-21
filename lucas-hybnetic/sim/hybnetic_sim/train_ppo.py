@@ -99,6 +99,12 @@ def main():
     ap.add_argument('--field-scale-min', type=float, default=None,
                     help='residual mode: lowest field scale the policy may ask for (default 0.5)')
     ap.add_argument('--max-seconds', type=float, default=None, help='episode time limit (default 45 s)')
+    ap.add_argument('--randomise-fluid', action='store_true',
+                    help='fluid drag with viscosity randomised around normal blood (fluid.py)')
+    ap.add_argument('--randomise-drives', action='store_true',
+                    help='random magnet speed cap (60-220 deg/s) and command lag (0-120 ms) per episode')
+    ap.add_argument('--success-depth-mm', type=float, default=None,
+                    help='how far into the outlet counts as success (default 5 mm; beads sit 12-28 mm deep)')
     ap.add_argument('--log-std-init', type=float, default=None,
                     help='initial log std of the policy (default -1 residual, -0.5 force)')
     a = ap.parse_args()
@@ -112,6 +118,10 @@ def main():
         ec.max_seconds = a.max_seconds
     if a.field_scale_min is not None:
         ec.field_scale_min = a.field_scale_min
+    ec.randomise_fluid = a.randomise_fluid
+    ec.randomise_drives = a.randomise_drives
+    if a.success_depth_mm is not None:
+        ec.success_depth = a.success_depth_mm * 1e-3
     log_std = a.log_std_init if a.log_std_init is not None else (-1.0 if a.mode == 'residual' else -0.5)
     json.dump({'env': config_dict(ec), 'preset': a.preset, 'set': a.set, 'args': vars(a)},
               open(out / 'env_config.json', 'w'), indent=2)

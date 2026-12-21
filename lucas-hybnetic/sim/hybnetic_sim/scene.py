@@ -52,6 +52,28 @@ def _unit(v):
     return v / np.linalg.norm(v)
 
 
+def _add_tip_camera(spec, body, front, tc):
+    """Forward-looking camera and LED on the front face of the tip magnet.
+
+    The tether's local +x points toward the tip. A MuJoCo camera looks along its -z, with
+    +y up, so the camera frame (x, y, z) = (body z, body y, -body x).
+    """
+    rot = np.array([[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
+    q = np.empty(4)
+    mujoco.mju_mat2Quat(q, rot.flatten())
+    pos = [front + tc.get('offset', 0.0003), 0, 0]
+    body.add_camera(name='tip', pos=pos, quat=q, fovy=tc.get('fovy', 100.0))
+    light = body.add_light(name='tip_led', pos=pos, dir=[1, 0, 0])
+    light.cutoff = tc.get('led_cutoff_deg', 70.0)
+    light.exponent = 2.0
+    light.attenuation = tc.get('led_attenuation', [0.2, 0.0, 4000.0])
+    light.diffuse = [tc.get('led_intensity', 1.0)] * 3
+    light.ambient = [0.0] * 3
+    light.specular = [0.15] * 3
+    light.castshadow = False
+    light.active = False                     # switched on only while rendering the tip view
+
+
 def build_model(cfg):
     """Compile the scene; returns (MjModel, info dict)."""
     tether, tip, feeder, cam = (cfg[k] for k in ('tether', 'tip', 'feeder', 'camera'))
@@ -187,7 +209,19 @@ def build_model(cfg):
                   pos=[mag_c, 0, 0], quat=q_z2x, rgba=rgba,
                   density=tip['magnet_density'], contype=2, conaffinity=1, friction=fric, **kw)
     last.add_site(name='tip_magnet', pos=[mag_c, 0, 0], size=[0.0005, 0, 0], group=4)
+    tc = cfg.get('tip_camera', {})
+    if tc.get('enabled', False):
+        _add_tip_camera(spec, last, mag_c + 0.5 * tip['magnet_length'], tc)
+    for i in range(int(cfg.get('targets', {}).get('count', 0))):
+        # Coloured beads for the search task; placed and coloured at reset (search_env.py).
+        spec.worldbody.add_geom(name=f'target{i}', type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                                size=[0.001, 0, 0], pos=[0, -1.0, 0], rgba=[1, 0, 0, 1],
+                                contype=0, conaffinity=0, group=1)
     model = spec.compile()
+    if tc.get('enabled', False):
+        # Near clip is relative to the model extent (~0.5 m here); the camera sits mm from walls.
+        model.vis.map.znear = tc.get('znear', 2e-4) / model.stat.extent
+        model.vis.map.zfar = 2.0 / model.stat.extent
     info = {'n_tiles': len(centres), 'phantom': phantom, 'fovy_m': fovy_m,
             'side_target': tgt, 'side_offset': side_pos - tgt}
     return model, info

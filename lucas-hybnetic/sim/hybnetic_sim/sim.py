@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import tomllib
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,7 +52,15 @@ class YTubeSim:
         tip = self.cfg['tip']
         self.moment = tip['dipole_moment'] * tip['dipole_sign']
         self.max_mag_speed = math.radians(self.cfg['magnets']['max_speed_deg'])
+        # Delay between a magnet command and the drives starting on it (inverse solver + bus).
+        self.command_latency = float(self.cfg['magnets'].get('latency', 0.0))
+        self._pending = deque()
         self._renderers = {}
+        self.fluid = None
+        fl = self.cfg.get('fluid', {})
+        if fl.get('enabled', False):
+            from .fluid import FluidDrag, FluidParams
+            self.fluid = FluidDrag(self, FluidParams(**{k: v for k, v in fl.items() if k != 'enabled'}))
         self.reset()
 
     # ------------------------------------------------------------------ control
@@ -60,6 +69,7 @@ class YTubeSim:
         init = self.cfg['magnets']['initial_deg']
         self.magnet_angles = np.radians(init) if magnet_angles is None else np.array(magnet_angles, float)
         self.magnet_targets = self.magnet_angles.copy()
+        self._pending.clear()
         ins = self.cfg['feeder']['start_insertion'] if insertion is None else insertion
         self.insertion_target = ins
         self.insertion_rate = 0.0
@@ -70,8 +80,14 @@ class YTubeSim:
         self._apply_magnetic_wrench()
 
     def set_magnet_targets(self, angles):
-        """Target angles (rad) for the 4 magnet servos; rate-limited like the real drives."""
-        self.magnet_targets = np.asarray(angles, dtype=float).copy()
+        """Target angles (rad) for the 4 magnet servos; rate-limited like the real drives.
+
+        With `command_latency` > 0 the drives only start on it that much later."""
+        a = np.asarray(angles, dtype=float).copy()
+        if self.command_latency > 0.0:
+            self._pending.append((self.data.time + self.command_latency, a))
+        else:
+            self.magnet_targets = a
 
     def set_insertion_rate(self, rate):
         """Feeder speed in m/s (positive pushes the tether in)."""
@@ -84,6 +100,8 @@ class YTubeSim:
         dt = self.model.opt.timestep
         n = 1 if duration is None else max(1, int(round(duration / dt)))
         for _ in range(n):
+            while self._pending and self._pending[0][0] <= self.data.time:
+                self.magnet_targets = self._pending.popleft()[1]
             err = (self.magnet_targets - self.magnet_angles + math.pi) % (2 * math.pi) - math.pi
             self.magnet_angles += np.clip(err, -self.max_mag_speed * dt, self.max_mag_speed * dt)
             fd = self.cfg['feeder']
@@ -92,6 +110,8 @@ class YTubeSim:
             self.data.ctrl[0] = self.insertion_target
             self._write_magnets()
             self._apply_magnetic_wrench()
+            if self.fluid is not None:
+                self.fluid.apply()
             mujoco.mj_step(self.model, self.data)
 
     @property
