@@ -269,3 +269,13 @@ murky medium. Try it:
     python -m hybnetic_sim.collect_frames --task lesion --episodes 200 --worker 0 --out data/frames_lesion
 
 The frame collector adds `target`, `px_target`, `px_decoy`, `px_other`, `led_kelvin` and `murky`.
+
+### Zero-shot VLM test on lesion frames
+
+    pip install transformers accelerate pillow
+    python -m hybnetic_sim.vlm_eval --frames data/frames_lesion --n 400 --out runs/vlm_zero_shot
+
+Asks Qwen2.5-VL-7B "is there a <bump / rough patch / narrowing> in view?" under five context
+conditions (none, generic, correct domain card, wrong domain card, card + 4 labelled examples) and
+compares it with the colour filter. Writes `answers.csv` and `summary.json`. `--backend dummy` tests
+the pipeline without a model.
