@@ -309,3 +309,67 @@ left out: the image shows flat wall there, not a ring.
 a correct description, a wrong description, a few labelled examples, or description plus examples,
 and gives a CNN trained on the other types the same examples. Cutoffs come from known-type
 validation frames only; AUROC is reported alongside.
+
+## Colon phantom (2026-12-22)
+
+Willow's folded, S-shaped silicone tube, rebuilt from the two mould STLs (`hybnetic_sim/colon.py`,
+preset `colon`). The mould core is the negative of the channel, so its grooves are folds in the cast.
+
+| Measured on the STLs (read as mm) | |
+|---|---|
+| Bore | 24 mm |
+| Centreline | y = 38 sin(2 pi x / 210), 224 mm end to end, 288 mm along the curve |
+| Tightest bend radius (centreline) | 29.4 mm |
+| Folds | 40, each 3 mm thick and 3.95 mm tall, spanning 100 deg |
+| Fold layout | three rows 120 deg apart, staggered; each row repeats every 20 mm |
+| Straight clear channel past the fold tips | 16 mm |
+| Ends | cut 48 deg off square; pieces chain end to end by translation (`phantom.pieces`) |
+
+With **half 1 underneath** the gap between two rows of folds is on the floor (default). With half 1
+on top, a row of folds crosses the floor every 20 mm.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.colon_demo --out colon.mp4        # 10 x 20 mm tip, 6 x 10 mm N52
+    python -m hybnetic_sim.colon_demo --shell 12 20 --magnet 5 10 --cable 1.5 --head fixed
+    python -m hybnetic_sim.colon_demo --pieces 2
+    python -m hybnetic_sim.colon_sweep --out runs/colon_sweep.csv          # the tables below
+
+### What fits and what can be moved
+
+Water-filled, friction 0.2, 10 x 20 mm capsule, 6 x 10 mm N52 magnet, 1 mm cable, head carried
+along by the arm, unless the row says otherwise. Three runs per design: nominal; friction +25 % and
+magnet -10 %; friction -25 % and magnet +10 %. "Through" is out of 3.
+
+| Changed | Through |
+|---|---|
+| Tip 8x18, 10x20, 10x30, 12x20, 12x30, 12x40, 14x24, 14x32, 16x24 mm | 3 each (16x24 takes about 3 times as long) |
+| Tip 18x24 mm | 0 |
+| Magnet 3x6, 4x6, 4x10, 5x10, 6x6, 6x10, 8x10 mm | 3 each |
+| Magnet 3x3 mm (the sim's earlier one) in the same capsule | 1 |
+| Magnet 3x3 mm bare, 0.6 mm cable | 3 |
+| Cable 1.0, 1.5, 2.0 mm (effective modulus 2e8 Pa) | 3 each |
+| Cable 0.7 mm | 2 |
+| Cable 3.0 mm, same modulus / ten times limper | 0 / 3 |
+| Friction 0.4 and 0.6, magnets 4x10, 5x10, 6x10 | 17 of 18 |
+| Head fixed, magnets 4x10, 5x10, 6x10 | 9 of 9 |
+| Half 1 on top; no water | 3 each |
+| 10x20 or 10x25 tip, cable up to 1.5 mm, friction 0.4 | 9 of 9 |
+| 10x30 tip, 2.0 mm cable, friction 0.4 | 1 |
+| Two pieces, 10x20 tip, cable 1.0 / 1.5 mm | 2 / 3 |
+
+- **Every potted tip sinks**: the 10 x 20 mm one weighs 3.65 g, 23 mN in water.
+- **Pull.** Per 0.1 A m2 of magnet the four magnets give 2.5-19 mN along the tube with the head fixed
+  over the piece (weakest 50-75 mm past the head centre) and about 15 mN or more if the arm keeps
+  the head in the best spot. 6 x 10 mm N52 is 0.33 A m2.
+
+### Limits of these numbers
+
+- Rigid walls. Real folds bend, which should make passing easier.
+- Friction, cable stiffness and cable weight are guesses. Bending stiffness decides whether a thick
+  cable works, so measure it before choosing one.
+- The controller sees the true tip position, not a camera estimate.
+- The tip stalls behind a fold and then jumps: it typically averages 25-40 mm/s against a 10 mm/s target.
+  The steering is hand-written (`ColonSteering`); no trained policy has been tried here.
+- Three runs per design show large differences, not small ones. In five failed runs (all three with
+  the 18x24 tip, one 5x10 at friction 0.6, one two-piece run) the cable slipped through the wall,
+  which is a simulation fault. Those failures do not count as evidence about the design.
+- MuJoCo's cable needed help: overlapping wall boxes, joint armature and form drag in the water.

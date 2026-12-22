@@ -6,7 +6,7 @@ import math
 import mujoco
 import numpy as np
 
-from .phantom import Phantom
+from .phantom import make_phantom
 
 # Magnet centres in the T frame, from field_models.MAGNET_POSITIONS.
 MAGNET_POSITIONS = np.array([
@@ -44,7 +44,7 @@ def _chain_xml(tether):
         pos = '0 0 0' if i == 0 else f'{seg} 0 0'
         joint = '' if i == 0 else (
             f'<joint name="{TETHER_PREFIX}J{i}" type="ball" stiffness="{k}" '
-            f'damping="{tether["damping"]}" armature="1e-8"/>')
+            f'damping="{tether["damping"]}" armature="{tether.get('armature', 1e-8)}"/>')
         xml += f'<body name="{name}" pos="{pos}">{joint}{geom}'
     return xml + '</body>' * n
 
@@ -80,11 +80,13 @@ def build_model(cfg):
     """Compile the scene; returns (MjModel, info dict)."""
     tether, tip, feeder, cam = (cfg[k] for k in ('tether', 'tip', 'feeder', 'camera'))
     ph_cfg = cfg['phantom']
-    phantom = Phantom(cfg)
+    phantom = make_phantom(cfg)
     start, axis = phantom.entry()
 
     # Tether base so that, at zero insertion, the tip magnet centre is 20 mm inside the entry.
-    tip_extra = tip['body_length'] + 0.5 * tip['magnet_length']
+    shell_r, shell_l = tip.get('shell_radius', 0.0), tip.get('shell_length', 0.0)
+    has_shell = shell_r > 0
+    tip_extra = tip['body_length'] + 0.5 * (shell_l if has_shell else tip['magnet_length'])
     base = start + 0.020 * axis - (tether['length'] + tip_extra) * axis
     # Rotate the cable's local +x onto the entry direction.
     quat = np.empty(4)
@@ -98,6 +100,14 @@ def build_model(cfg):
         f'<geom class="wall" pos="{c[0]:.6f} {c[1]:.6f} {c[2]:.6f}" '
         f'quat="{qq[0]:.6f} {qq[1]:.6f} {qq[2]:.6f} {qq[3]:.6f}" '
         f'size="{sz[0]:.6f} {sz[1]:.6f} {sz[2]:.6f}"/>' for c, qq, sz in zip(centres, quats, sizes))
+    tile_xml += '\n' + phantom.extra_geoms_xml()
+    if ph_cfg.get('bench', False):
+        # Smooth bench outside the entry, level with the bore floor, for the cable waiting to go in.
+        half = 0.5 * tether['length'] + 0.02
+        c = start - (half + 0.001) * axis + np.array([0.0, -phantom.r_in - 0.0052, 0.0])
+        tile_xml += (f'<geom name="bench" type="box" size="{half} 0.005 0.05" pos="{c[0]} {c[1]} {c[2]}" '
+                     f'quat="{q[0]} {q[1]} {q[2]} {q[3]}" rgba="0 0 0 0" contype="1" conaffinity="0" '
+                     f'condim="1" priority="1"/>')
     r_out = phantom.r_in + phantom.wall
     plate = ph_cfg.get('plate_size')
     off = ph_cfg.get('offset', [0.0, 0.0])
@@ -179,7 +189,7 @@ def build_model(cfg):
     {head}
     <body name="feeder" pos="{base[0]} {base[1]} {base[2]}" quat="{q[0]} {q[1]} {q[2]} {q[3]}">
       <joint name="insert" type="slide" axis="1 0 0" damping="{feeder['slide_damping']}" frictionloss="{feeder['slide_friction']}" range="-0.01 {feeder['max_insertion'] + 0.01}"/>
-      <geom type="box" size="0.006 0.004 0.004" pos="-0.006 0 0" rgba="0.3 0.3 0.3 1" contype="0" conaffinity="0" mass="0.05"/>
+      <geom type="box" size="0.006 0.004 0.004" pos="-0.006 0 0" rgba="0.3 0.3 0.3 1" contype="0" conaffinity="0" mass="{feeder.get('carriage_mass', 0.05)}"/>
       {chain_xml}
     </body>
   </worldbody>
@@ -198,7 +208,8 @@ def build_model(cfg):
                       size=[tip['body_radius'], max(1e-4, 0.5 * tip['body_length'] - tip['body_radius']), 0],
                       pos=[seg + 0.5 * tip['body_length'], 0, 0], quat=q_z2x,
                       rgba=[0.1, 0.1, 0.1, 1], density=1200.0, contype=2, conaffinity=1, friction=fric)
-    mag_c = seg + tip['body_length'] + 0.5 * tip['magnet_length']
+    half_front = 0.5 * (shell_l if has_shell else tip['magnet_length'])
+    mag_c = seg + tip['body_length'] + half_front
     kw = {}
     rgba = list(tip['rgba'])
     if tip.get('marker', False):
@@ -209,11 +220,21 @@ def build_model(cfg):
     last.add_geom(name='tip_magnet', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
                   size=[tip['magnet_radius'], 0.5 * tip['magnet_length'], 0],
                   pos=[mag_c, 0, 0], quat=q_z2x, rgba=rgba,
-                  density=tip['magnet_density'], contype=2, conaffinity=1, friction=fric, **kw)
+                  density=tip['magnet_density'], contype=0 if has_shell else 2,
+                  conaffinity=0 if has_shell else 1, friction=fric, **kw)
+    if has_shell:
+        # Rigid round-ended capsule around the magnet (camera, potting); it makes the contact.
+        v_mag = math.pi * tip['magnet_radius'] ** 2 * tip['magnet_length']
+        v_shell = math.pi * shell_r ** 2 * (shell_l - 2 * shell_r) + 4 / 3 * math.pi * shell_r ** 3
+        last.add_geom(name='tip_shell', type=mujoco.mjtGeom.mjGEOM_CAPSULE,
+                      size=[shell_r, max(1e-4, 0.5 * shell_l - shell_r), 0],
+                      pos=[mag_c, 0, 0], quat=q_z2x, rgba=tip.get('shell_rgba', [0.2, 0.45, 0.8, 0.55]),
+                      mass=tip.get('shell_density', 1200.0) * (v_shell - v_mag) + tip.get('camera_mass', 0.0),
+                      contype=2, conaffinity=1, friction=fric)
     last.add_site(name='tip_magnet', pos=[mag_c, 0, 0], size=[0.0005, 0, 0], group=4)
     tc = cfg.get('tip_camera', {})
     if tc.get('enabled', False):
-        _add_tip_camera(spec, last, mag_c + 0.5 * tip['magnet_length'], tc)
+        _add_tip_camera(spec, last, mag_c + half_front, tc)
     for i in range(int(cfg.get('targets', {}).get('count', 0))):
         # Coloured beads for the search task; placed and coloured at reset (search_env.py).
         spec.worldbody.add_geom(name=f'target{i}', type=mujoco.mjtGeom.mjGEOM_SPHERE,

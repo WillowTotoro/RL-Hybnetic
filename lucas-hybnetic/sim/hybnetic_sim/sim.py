@@ -11,7 +11,7 @@ import mujoco
 import numpy as np
 
 from .field_grid import PhasorFieldGrid
-from .scene import TIP_BODY, build_model
+from .scene import MAGNET_POSITIONS, TIP_BODY, build_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / 'config.toml'
 
@@ -55,6 +55,12 @@ class YTubeSim:
         # Delay between a magnet command and the drives starting on it (inverse solver + bus).
         self.command_latency = float(self.cfg['magnets'].get('latency', 0.0))
         self._pending = deque()
+        # REGO head position over the bench (X, Z), m. The arm can carry the head along a long
+        # phantom; the field map moves with it.
+        self.head = np.zeros(2)
+        self.head_target = np.zeros(2)
+        self.max_head_speed = float(self.cfg['magnets'].get('max_head_speed', 0.03))
+        self._head_bodies = [self.model.body(f'magnet{i + 1}').id for i in range(4)]
         self._renderers = {}
         self.fluid = None
         fl = self.cfg.get('fluid', {})
@@ -70,6 +76,8 @@ class YTubeSim:
         self.magnet_angles = np.radians(init) if magnet_angles is None else np.array(magnet_angles, float)
         self.magnet_targets = self.magnet_angles.copy()
         self._pending.clear()
+        self.head = self.head_target.copy()
+        self._place_head()
         ins = self.cfg['feeder']['start_insertion'] if insertion is None else insertion
         self.insertion_target = ins
         self.insertion_rate = 0.0
@@ -89,6 +97,18 @@ class YTubeSim:
         else:
             self.magnet_targets = a
 
+    def set_head_target(self, xz):
+        """Where the arm should carry the head, (X, Z) in m; reached at `max_head_speed`."""
+        self.head_target = np.asarray(xz, float).copy()
+
+    def _place_head(self):
+        for i, b in enumerate(self._head_bodies):
+            self.model.body_pos[b] = MAGNET_POSITIONS[i] + [self.head[0], 0.0, self.head[1]]
+
+    def to_head(self, p):
+        """Bench point -> the head's own frame, in which the field map is stored."""
+        return np.asarray(p, float) - [self.head[0], 0.0, self.head[1]]
+
     def set_insertion_rate(self, rate):
         """Feeder speed in m/s (positive pushes the tether in)."""
         vmax = self.cfg['feeder']['max_speed']
@@ -104,6 +124,11 @@ class YTubeSim:
                 self.magnet_targets = self._pending.popleft()[1]
             err = (self.magnet_targets - self.magnet_angles + math.pi) % (2 * math.pi) - math.pi
             self.magnet_angles += np.clip(err, -self.max_mag_speed * dt, self.max_mag_speed * dt)
+            move = self.head_target - self.head
+            dist = np.linalg.norm(move)
+            if dist > 1e-9:
+                self.head = self.head + move * min(1.0, self.max_head_speed * dt / dist)
+                self._place_head()
             fd = self.cfg['feeder']
             self.insertion_target = float(np.clip(self.insertion_target + self.insertion_rate * dt,
                                                   0.0, fd['max_insertion']))
@@ -133,7 +158,7 @@ class YTubeSim:
 
     def _apply_magnetic_wrench(self):
         p, axis = self._tip_kinematics()
-        b, g = self.grid.field_and_gradient(self.magnet_angles, p)
+        b, g = self.grid.field_and_gradient(self.magnet_angles, self.to_head(p))
         m = self.moment * axis
         torque = np.cross(m, b)
         force = g.T @ m                      # F_j = sum_i m_i dB_i/dx_j
@@ -150,7 +175,7 @@ class YTubeSim:
         return TipState(p, axis, angle, b, torque, force)
 
     def field_at(self, angles, p):
-        return self.grid.field_and_gradient(np.asarray(angles, float), p)[0]
+        return self.grid.field_and_gradient(np.asarray(angles, float), self.to_head(p))[0]
 
     # ------------------------------------------------------------------ rendering
     def render(self, camera='tracker', width=None, height=None):

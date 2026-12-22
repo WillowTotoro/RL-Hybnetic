@@ -170,3 +170,18 @@ class Phantom:
         arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
         i = int(np.argmin(np.linalg.norm(line - p, axis=1)))
         return arc[i] >= depth
+
+    def extra_geoms_xml(self):
+        """MJCF for wall features beyond the tiles (none here; see colon.ColonPhantom)."""
+        return ''
+
+
+def make_phantom(cfg):
+    """Phantom named by `phantom.kind`: "tubes" (default, centrelines in the config) or "colon"."""
+    kind = cfg['phantom'].get('kind', 'tubes')
+    if kind == 'colon':
+        from .colon import ColonPhantom
+        return ColonPhantom(cfg)
+    if kind == 'tubes':
+        return Phantom(cfg)
+    raise ValueError(f'unknown phantom kind {kind!r}')
