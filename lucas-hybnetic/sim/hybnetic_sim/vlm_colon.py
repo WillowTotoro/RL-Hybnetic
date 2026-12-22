@@ -18,6 +18,10 @@ is collected with the default kinds, the held-out set with ``--kinds`` including
        colour filter (bleeding is red, and so are the decoys);
      - localisation from the description.
    Frames with a decoy and no target are reported separately (hard negatives).
+3. CLIP-type baselines (a smaller model that also matches images to words): general SigLIP and
+   medical BiomedCLIP, with the same four prompt types, as they come and with a small adapter trained
+   on the known kinds (the counterpart of the Qwen LoRA). They answer yes/no only (no boxes).
+   BiomedCLIP needs ``pip install open_clip_torch``.
 
     # frames: known kinds (copy the colon thread's, or collect), then held-out kinds
     for w in 0 1 2 3; do python -m hybnetic_sim.spotter collect --frames 2600 --worker $w; done
@@ -186,7 +190,7 @@ def train_detector(x, maps, steps, device):
         nn.Conv2d(64, 128, 3, padding=2, dilation=2), nn.ReLU(), nn.Conv2d(128, 128, 3, padding=4, dilation=4),
         nn.ReLU(), nn.Conv2d(128, n_cls, 1), nn.Upsample(scale_factor=4, mode='bilinear')).to(device)
     lab = np.where(maps <= len(FINDINGS) + 1, maps, 0).astype(np.int64)     # held-out never present here
-    w = torch.tensor([0.2] + [1.0] * (n_cls - 1), device=device)
+    w = torch.tensor([0.1] + [1.0] * (n_cls - 1), device=device)    # lesions are ~1 % of pixels
     opt = torch.optim.AdamW(net.parameters(), 2e-3)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps)
     rng = np.random.default_rng(0)
@@ -211,8 +215,92 @@ def detector_box(net, img, kind, device):
     import torch
     with torch.no_grad():
         p = torch.softmax(net(torch.as_tensor(img[None], device=device).permute(0, 3, 1, 2).float() / 255), 1)
-    m = (p[0].argmax(0) == value(kind)).cpu().numpy()
+    m = (p[0, value(kind)] > 0.5).cpu().numpy()
     return bbox(m) if m.sum() >= 4 else None
+
+
+# ---------------------------------------------------------------- CLIP-type baselines
+
+CLIP_MODELS = {
+    'siglip': 'google/siglip-so400m-patch14-384',                                  # general
+    'biomedclip': 'hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224',  # medical
+}
+
+
+def clip_text(kind, mode):
+    if mode == 'neg':
+        return 'a camera image of the smooth wall of a colon phantom with nothing unusual on it'
+    what = {'name': ARTICLE[kind], 'correct': DESC[kind], 'both': f'{ARTICLE[kind]}, {DESC[kind]}',
+            'wrong': WRONG.get(kind, '')}[mode]
+    return f'a camera image of {what} on the wall of a colon phantom'
+
+
+class Clip:
+    """Image and text embeddings (L2-normalised) from SigLIP (transformers) or BiomedCLIP (open_clip)."""
+
+    def __init__(self, name, device):
+        import torch
+        self.torch, self.device, self.name = torch, device, name
+        if name == 'biomedclip':
+            import open_clip
+            self.model, self.pre = open_clip.create_model_from_pretrained(CLIP_MODELS[name])
+            self.tok = open_clip.get_tokenizer(CLIP_MODELS[name])
+            self.model = self.model.to(device).eval()
+        else:
+            from transformers import AutoModel, AutoProcessor
+            self.model = AutoModel.from_pretrained(CLIP_MODELS[name], dtype=torch.float16).to(device).eval()
+            self.proc = AutoProcessor.from_pretrained(CLIP_MODELS[name])
+
+    @staticmethod
+    def _t(x):
+        return x if hasattr(x, 'norm') else getattr(x, 'pooler_output', x[0])
+
+    def images(self, imgs, batch=64):
+        from PIL import Image
+        torch, out = self.torch, []
+        with torch.no_grad():
+            for s in range(0, len(imgs), batch):
+                ims = [Image.fromarray(i) for i in imgs[s:s + batch]]
+                if self.name == 'biomedclip':
+                    e = self.model.encode_image(torch.stack([self.pre(i) for i in ims]).to(self.device))
+                else:
+                    px = self.proc(images=ims, return_tensors='pt')['pixel_values'].to(self.device, torch.float16)
+                    e = self._t(self.model.get_image_features(pixel_values=px))
+                out.append(torch.nn.functional.normalize(e.float(), dim=-1).cpu())
+        return torch.cat(out)
+
+    def texts(self, texts):
+        torch = self.torch
+        with torch.no_grad():
+            if self.name == 'biomedclip':
+                e = self.model.encode_text(self.tok(texts).to(self.device))
+            else:
+                t = self.proc(text=texts, padding='max_length', truncation=True, max_length=64,
+                              return_tensors='pt').to(self.device)
+                e = self._t(self.model.get_text_features(**t))
+        return torch.nn.functional.normalize(e.float(), dim=-1).cpu()
+
+
+def train_clip_adapter(E, labels, T, torch, epochs=30):
+    """Residual linear map on frozen image embeddings, trained so cos(adapted image, text) separates
+    known kinds present / absent. E: (N, d); labels: list of (frame row, text row, 0/1); T: (M, d)."""
+    d = E.shape[1]
+    W = torch.zeros(d, d, requires_grad=True)
+    scale = torch.tensor(10.0, requires_grad=True)
+    bias = torch.tensor(0.0, requires_grad=True)
+    opt = torch.optim.Adam([W, scale, bias], lr=1e-3)
+    rows = torch.as_tensor(np.array(labels))
+    for _ in range(epochs):
+        perm = rows[torch.randperm(len(rows))]
+        for s in range(0, len(perm), 512):
+            b = perm[s:s + 512]
+            e = torch.nn.functional.normalize(E[b[:, 0]] + E[b[:, 0]] @ W, dim=-1)
+            logit = scale * (e * T[b[:, 1]]).sum(-1) + bias
+            loss = torch.nn.functional.binary_cross_entropy_with_logits(logit, b[:, 2].float()) + 1e-3 * (W ** 2).sum()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+    return lambda E2: torch.nn.functional.normalize(E2 + E2 @ W.detach(), dim=-1)
 
 
 # ---------------------------------------------------------------- main
@@ -230,7 +318,8 @@ def main():
     ap.add_argument('--lora-steps', type=int, default=3000)
     ap.add_argument('--detector-steps', type=int, default=6000)
     ap.add_argument('--skip-lora', action='store_true')
-    ap.add_argument('--skip-qwen', action='store_true', help='colour filter and detector only')
+    ap.add_argument('--skip-qwen', action='store_true', help='colour filter, detector and CLIP only')
+    ap.add_argument('--clip', default='siglip,biomedclip', help='CLIP-type baselines to run ("" for none)')
     ap.add_argument('--device', default='cuda')
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--dry-run', action='store_true')
@@ -333,6 +422,51 @@ def main():
                                                                 scale, size), held_loc, Hd)
         yn_eval(tag, q.p_yes)
 
+    # CLIP-type baselines: as they come, and with an adapter trained on the known kinds
+    import torch
+    rng_c = np.random.default_rng(a.seed + 7)
+    tr_sub = rng_c.choice(tr, size=min(4000, len(tr)), replace=False)
+    for cname in [c for c in a.clip.split(',') if c]:
+        try:
+            clip = Clip(cname, a.device)
+        except Exception as e:                                     # missing package or no download
+            print(f'{cname}: skipped ({e})')
+            continue
+        t0 = time.time()
+        held_E = {h: clip.images(Hd['images'][np.concatenate(yn_sets[h])]) for h in HELD_OUT}
+        n_emb = sum(len(np.concatenate(yn_sets[h])) for h in HELD_OUT)
+        per_frame = (time.time() - t0) / max(1, n_emb)
+        E_tr = clip.images(K['images'][tr_sub])
+        texts = [(k, m) for k in FINDINGS for m in ('name', 'correct', 'both')]
+        T_known = clip.texts([clip_text(k, m) for k, m in texts])
+        labels = []
+        for r, i in enumerate(tr_sub):
+            for j, (k, m) in enumerate(texts):
+                px = int((K['maps'][i] == value(k)).sum())
+                if px >= MIN_PX or px == 0:
+                    labels.append((r, j, int(px >= MIN_PX)))
+        t1 = time.time()
+        adapt = train_clip_adapter(E_tr, labels, T_known, torch)
+        res['timing'][f'{cname}_adapter_train_s'] = round(time.time() - t1, 1)
+        neg = clip.texts([clip_text('bump', 'neg')])[0]
+        for tag, f in ((cname, lambda E: E), (f'{cname}_adapted', adapt)):
+            for h in HELD_OUT:
+                pos, hneg, eneg = yn_sets[h]
+                y = np.r_[np.ones(len(pos)), np.zeros(len(hneg) + len(eneg))]
+                E = f(held_E[h])
+                for mode in ('name', 'correct', 'both', 'wrong'):
+                    tvec = clip.texts([clip_text(h, mode)])[0]
+                    s = ((E @ tvec) - (E @ neg)).numpy()
+                    r = {'auroc': auroc(y, s),
+                         'auroc_vs_decoys': auroc(np.r_[np.ones(len(pos)), np.zeros(len(hneg))],
+                                                  np.r_[s[:len(pos)], s[len(pos):len(pos) + len(hneg)]]),
+                         'sec_per_frame': round(per_frame, 4)}
+                    res['new_findings'].setdefault(tag, {}).setdefault(h, {})[mode] = r
+                    print(f'  {tag:18s} {h:9s} {mode:8s} AUROC {r["auroc"]:.2f}  vs decoys '
+                          f'{r["auroc_vs_decoys"]:.2f}', flush=True)
+        del clip
+        torch.cuda.empty_cache()
+
     if a.skip_qwen:
         (out / 'summary.json').write_text(json.dumps(res, indent=2))
         return
@@ -340,7 +474,6 @@ def main():
     q = QwenColon(a.model, a.upscale)
     run_qwen(q, 'qwen_base')
     del q
-    import torch
     torch.cuda.empty_cache()
 
     if not a.skip_lora:
