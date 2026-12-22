@@ -44,13 +44,17 @@ def led_colour(kelvin):
 
 
 class TipCamera:
-    def __init__(self, sim, width=96, height=96, view: TipView | None = None, fast=False):
+    def __init__(self, sim, width=96, height=96, view: TipView | None = None, fast=False,
+                 fog=False):
         self.sim = sim
         m = sim.model
         self.cam_id = m.camera('tip').id
         self.led = m.light('tip_led').id
         self.width, self.height = width, height
         self.fast = fast                 # coarser round shapes, no antialiasing: about 3x faster
+        # MuJoCo copies the fog settings when a renderer is made and ignores later changes, so
+        # without `fog=True` the medium in `view` has no effect and the picture is always clear.
+        self.fog, self._fog_now = fog, None
         self.renderer = self._small_renderer()
         self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = True
         self.wall = np.array([m.geom_contype[i] == 1 and m.geom_conaffinity[i] == 0 and
@@ -117,6 +121,12 @@ class TipCamera:
             m.vis.map.fogstart = v.fog_start / ext
             m.vis.map.fogend = v.fog_end / ext
             m.vis.rgba.fog[:] = (*v.fog_rgb, 1.0)
+            medium = (v.fog_start, v.fog_end, *v.fog_rgb)
+            if self.fog and medium != self._fog_now:        # a new renderer takes the new medium
+                self.renderer.close()
+                self.renderer = self._small_renderer()
+                self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = True
+                self._fog_now = medium
             self._update(self.renderer)
             img = self.renderer.render()
         finally:

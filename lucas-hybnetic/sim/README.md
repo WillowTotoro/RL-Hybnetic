@@ -373,3 +373,44 @@ magnet -10 %; friction -25 % and magnet +10 %. "Through" is out of 3.
   the 18x24 tip, one 5x10 at friction 0.6, one two-piece run) the cable slipped through the wall,
   which is a simulation fault. Those failures do not count as evidence about the design.
 - MuJoCo's cable needed help: overlapping wall boxes, joint armature and form drag in the water.
+
+## Driving by the tip camera, colon shape unknown (2026-12-22)
+
+`hybnetic_sim/opening.py` finds the way ahead in one picture: the LED is next to the camera, so near is
+bright and far is dark. No training. `hybnetic_sim/camera_nav.py` steers the magnets towards it and
+recovers when a wall or fold hides it: pull back a little, look around with the nose, go further back, and
+after five tries stop and ask a person.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --seed 110 --video runs/nav.mp4
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 200 --driver camera   # or map, blind; --murky 1
+    MUJOCO_GL=egl python -m hybnetic_sim.opening --frames 600                              # the finder alone
+
+It does not use the centreline, the walls or the length (a test blocks access to them while it drives).
+It does use the simulator's tip position, tip direction and camera roll, which stand in for ultrasound
+and a roll sensor.
+
+Runs that reached the end, seeds 200-219, not used while tuning. Friction, string, magnet, fluid, drives, lighting and
+lesions vary; **the colon is the same S-shaped piece every time**:
+
+| Driver | Reached the end | Median time |
+|---|---|---|
+| Tip camera, clear or tinted fluid (sight 8-20 cm) | 20 of 20 | 19.2 s |
+| Tip camera, cloudy fluid (sight 3-6 cm) | 18 of 20; 2 stopped and asked | 18.7 s |
+| Known centreline (the loop's current driver) | 19 of 20 | 20.5 s |
+| No camera: on in the direction it was moving | 4 of 20 | 43.2 s |
+
+20 runs cannot separate the first three rows. An earlier batch (seeds 100-119) gave 18 of 20: one false
+"I see daylight, this is the end" stop, a rule since removed, and one that gave up 2 mm before the end.
+Finder alone, 600 random tip poses: 3.7 deg median (10.7 deg at the 90th percentile) from the direction
+of the tube 25 mm ahead; 5.2 and 14.9 deg in cloudy fluid.
+
+`CameraColonScene` can replace `ColonScene` in `inspect_loop.Inspector`. Only `explore` is by camera:
+`approach` and `locate` still place lesions with the known tube.
+
+Limits: one colon shape; rigid, clean walls; lesions do not block the tip; no blood on the lens, bubbles,
+debris or collapsed tube. The robot cannot tell that it has reached the end. When the nose touches a wall
+the renderer can look through it, which a real camera cannot.
+
+**Fog was never drawn before this.** MuJoCo copies fog settings when a renderer is made, and `TipCamera` set
+them afterwards, so the coloured or cloudy medium of `TipView` had no effect on any earlier picture.
+`TipCamera(fog=True)` draws it. The default is unchanged, so earlier datasets and detectors still match.
