@@ -55,7 +55,7 @@ def sample_view(rng, murky=0.15):
 
 # ------------------------------------------------------------------ frames
 class PoseSampler:
-    """Puts the tip camera at a random pose the capsule could have, without running physics."""
+    """Puts the tip camera at a random pose the catheter tip could have, without running physics."""
 
     def __init__(self, sim, cam):
         self.sim, self.cam, self.ph = sim, cam, sim.info['phantom']
@@ -75,7 +75,7 @@ class PoseSampler:
         up = np.array([0.0, 1.0, 0.0])
         while True:
             c, d, side, _ = self.ph._frame(self.ph.route_line('colon')[0], s)
-            # The capsule sinks, so most poses are low in the bore.
+            # The tip sinks, so most poses are low in the bore.
             r, th = self.max_off * math.sqrt(rng.random()), rng.normal(-math.pi / 2, 0.9)
             yaw, pitch = rng.normal(0, math.radians(14)), rng.normal(math.radians(5), math.radians(14))
             axis = math.cos(pitch) * (math.cos(yaw) * d + math.sin(yaw) * side) + math.sin(pitch) * up
@@ -97,8 +97,10 @@ class PoseSampler:
 
 
 def inspection_config(targets=4, **tip):
+    """Colon with a camera tip on a soft string. The frames were made with this 6 x 16 mm tip."""
     from .colon_demo import tip_config
-    cfg = tip_config(**tip)
+    cfg = tip_config(**{**dict(shell=(6.0, 16.0), magnet=(4.0, 10.0), cable=2.5, cable_modulus=2e7,
+                               cable_density=1200.0), **tip})
     cfg['tip_camera']['enabled'] = True
     cfg['targets'].update(count=targets, ring_parts=48)
     return cfg

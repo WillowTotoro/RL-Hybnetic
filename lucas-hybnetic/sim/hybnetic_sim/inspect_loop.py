@@ -315,7 +315,8 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, murky=0.0, les
     ins = Inspector(scene, spotter or Spotter(), doc, cfg, look_for, rec)
     try:
         ins.run()
-        res = dict(seed=seed, **score(ins), **{k: round(v, 5) for k, v in asdict(world).items()})
+        res = dict(seed=seed, **score(ins), moment_Am2=round(scene.sim.moment, 4),
+                   **{k: round(v, 5) if isinstance(v, float) else v for k, v in asdict(world).items()})
         if rec:
             rec.finish(ins)
         if out:
@@ -324,7 +325,7 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, murky=0.0, les
                 write_log(ins, out)
     finally:
         if rec:
-            rec.close()
+            rec.out.close()
         scene.close()
     return res
 

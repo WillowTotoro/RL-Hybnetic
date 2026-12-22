@@ -11,6 +11,7 @@ import mujoco
 import numpy as np
 
 from .field_grid import PhasorFieldGrid
+from .fluid import cross
 from .scene import MAGNET_POSITIONS, TIP_BODY, build_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / 'config.toml'
@@ -160,11 +161,11 @@ class YTubeSim:
         p, axis = self._tip_kinematics()
         b, g = self.grid.field_and_gradient(self.magnet_angles, self.to_head(p))
         m = self.moment * axis
-        torque = np.cross(m, b)
+        torque = cross(m, b)
         force = g.T @ m                      # F_j = sum_i m_i dB_i/dx_j
         # xfrc_applied acts at the body CoM; move the force from the magnet centre there.
         com = self.data.xipos[self.tip_id]
-        torque_com = torque + np.cross(p - com, force)
+        torque_com = torque + cross(p - com, force)
         self.data.xfrc_applied[self.tip_id, :3] = force
         self.data.xfrc_applied[self.tip_id, 3:] = torque_com
         self._last = (p, axis, b, torque, force)

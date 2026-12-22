@@ -91,6 +91,15 @@ def annulus_coefficients(mu, a, length, r_bore, piston):
     return shear + piston * pist, shear
 
 
+def cross(a, b):
+    """np.cross for (..., 3) arrays without its axis handling, which cost a fifth of the run time."""
+    a0, a1, a2 = a[..., 0], a[..., 1], a[..., 2]
+    b0, b1, b2 = b[..., 0], b[..., 1], b[..., 2]
+    out = np.empty(np.broadcast_shapes(a.shape, b.shape))
+    out[..., 0], out[..., 1], out[..., 2] = a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0
+    return out
+
+
 class FluidDrag:
     """Adds fluid forces to `data.xfrc_applied` every physics step (after the magnetic wrench)."""
 
@@ -137,7 +146,7 @@ class FluidDrag:
         com = d.xipos[ids]
         w = d.cvel[ids, :3]
         v0 = d.cvel[ids, 3:]
-        vel = v0 + np.cross(w, com - d.subtree_com[self.root])
+        vel = v0 + cross(w, com - d.subtree_com[self.root])
         axis = d.xmat[ids].reshape(-1, 3, 3)[:, :, 0]
         inside = (com - self.entry) @ self.entry_axis > 0.0
 
@@ -162,7 +171,7 @@ class FluidDrag:
         # Magnet: drag at the magnet centre, moved to the tip body's CoM.
         ps = d.site_xpos[self.site_id]
         k = len(ids) - 1
-        vm = vel[k] + np.cross(w[k], ps - com[k]) - u * axis[k]
+        vm = vel[k] + cross(w[k], ps - com[k]) - u * axis[k]
         a = axis[k]
         vma = vm @ a
         fm = -(self.c_mag_ax * vma * a + p.lateral_factor * self.c_mag_sh * (vm - vma * a))
@@ -173,7 +182,7 @@ class FluidDrag:
         tq = -p.lateral_factor * self.c_mag_sh * self.mag_l ** 2 / 12.0 * wl
         f_tip = f[k] + fm
         xf[self.tip_id, :3] += f_tip
-        xf[self.tip_id, 3:] += tq + np.cross(ps - com[k], fm)
+        xf[self.tip_id, 3:] += tq + cross(ps - com[k], fm)
         self.last = {'magnet_drag': fm, 'tether_drag': f[:-1][inside[:-1]].sum(0), 'flow': u}
 
     def describe(self):
