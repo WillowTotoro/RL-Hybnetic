@@ -26,15 +26,16 @@ def _field_terms(ph, dph, angles):
 
 
 def allocate(grid, p, heading, angles0, moment, field=0.015, pull=0.0,
-             w_field=1.0, w_force=1.0, w_smooth=0.02, iters=30, restarts=6):
+             w_field=1.0, w_force=1.0, w_smooth=0.02, iters=30, restarts=6, force_dir=None):
     """Return magnet angles giving field `field` (T) along `heading` and pull force `pull` (N).
 
     heading: unit vector (T frame) the tip should point along. The tip's moment is
     assumed aligned with the field, so the force is F = moment * G^T heading.
+    force_dir: unit vector for the pull if it differs from the heading (nose up, pull along).
     Warm-started from angles0, with deterministic restarts if that lands badly.
     """
     warm = _solve(grid, p, heading, angles0, angles0, moment, field, pull,
-                  w_field, w_force, w_smooth, iters)
+                  w_field, w_force, w_smooth, iters, force_dir)
     best = warm
     # Restarts catch a warm start stuck where the gradient pushes backwards. Compare
     # on the task cost (field + force) and only leave the warm solution for a clearly
@@ -42,19 +43,19 @@ def allocate(grid, p, heading, angles0, moment, field=0.015, pull=0.0,
     for k in range(restarts):
         start = np.array(angles0, float) + 2 * math.pi * ((np.arange(4) * 0.37 + k * 0.61) % 1.0)
         cand = _solve(grid, p, heading, start, angles0, moment, field, pull,
-                      w_field, w_force, 0.0, iters)
+                      w_field, w_force, 0.0, iters, force_dir)
         if cand[2] < best[2] - 0.05:
             best = cand
     return best[1]
 
 
 def _solve(grid, p, heading, start, angles0, moment, field, pull,
-           w_field, w_force, w_smooth, iters):
+           w_field, w_force, w_smooth, iters, force_dir=None):
     ph, dph = grid.phasors_at(p)
     d = np.asarray(heading, float) / np.linalg.norm(heading)
     phi = np.array(start, float)
     b_des = field * d
-    f_des = pull * d
+    f_des = pull * (d if force_dir is None else np.asarray(force_dir, float) / np.linalg.norm(force_dir))
     f_scale = 1.0 / max(abs(moment) * 0.05, 1e-9)       # N -> comparable to T
     lam = 1e-3
     best = None

@@ -147,6 +147,17 @@ tip_camera = { enabled = true }
 targets = { count = 3 }
 feeder = { kp = 5.0 }        # winch stiffness when pulling back (kp is 0 while advancing)
 
+[presets.colon]              # Willow's folded S-shaped colon phantom (hybnetic_sim/colon.py), one piece
+phantom = { kind = "colon", pieces = 1, half1_up = false, inner_radius = 0.012, wall = 0.006, ring_spacing = 0.004, tiles_per_ring = 24, friction = 0.2, bench = true, rgba = [0.93, 0.88, 0.86, 0.28], fold_rgba = [0.88, 0.62, 0.60, 0.75], plate_size = [0.0, 0.0], offset = [0.0, 0.0], rotation_deg = 0.0 }
+# Capsule tip: magnet + camera potted in one round-ended shell. All sizes are proposals to buy against.
+tip = { magnet_radius = 0.003, magnet_length = 0.010, dipole_moment = 0.326, shell_radius = 0.005, shell_length = 0.020, shell_density = 1200.0, camera_mass = 0.0003 }
+tether = { length = 0.36, radius = 0.0005, segments = 36, density = 2500.0, youngs_modulus = 2e8, armature = 1e-7, damping = 5e-6 }
+feeder = { slide_damping = 0.005, carriage_mass = 0.005, max_insertion = 0.36 }
+fluid = { enabled = true, viscosity = 1.0e-3, density = 1000.0, piston = 0.0, drag_coefficient = 1.2 }   # water-filled
+field_grid = { x = [-0.068, 0.068], y = [-0.016, 0.016], z = [-0.132, 0.132], spacing = 0.004 }
+camera = { px_per_mm = 2.6, centre = [0.0, 0.0, 0.0] }
+side_camera = { target = [0.0, 0.0, 0.0], offset = [-0.12, 0.26, -0.20], fovy = 40 }
+
 [presets.bore_6mm]
 phantom = { inner_radius = 0.003 }
 
