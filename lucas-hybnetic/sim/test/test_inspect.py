@@ -121,7 +121,7 @@ def test_only_the_requested_kind_is_followed_up():
 def test_second_look_dismisses_what_is_gone():
     class Flicker(ToyScene):
         def detect(self, image, threshold):
-            return super().detect(image, threshold) if self.s < 0.055 else []
+            return super().detect(image, threshold) if self.s < 0.048 else []
     scene, doc = Flicker([('bump', 0.08)]), Script()
     ins = Inspector(scene, scene, doc, InspectConfig())
     ins.run()

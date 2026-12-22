@@ -313,10 +313,12 @@ class ColonScene:
         self._run(seconds, self.steer.speed)
 
     def approach(self, place, standoff, seconds):
-        """Move so the camera is `standoff` before the place, nose towards it. True once there."""
+        """Move so the camera is `standoff` before the place, nose towards it. True once there.
+
+        The nose only turns for the last stretch: a tilted tip catches on the folds."""
         goal = float(np.clip(place.s - self.nose - standoff, self.start, self.end))
         before = self.progress()
-        self._run(seconds, self.steer.speed, goal, self._aim(place))
+        self._run(seconds, self.steer.speed, goal, self._aim(place) if abs(before - goal) < 0.010 else None)
         now = self.progress()
         self.hold_at = goal
         return abs(now - goal) < 0.005 and abs(now - before) < 0.010 * seconds

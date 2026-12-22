@@ -31,9 +31,11 @@ class InspectConfig:
     spot_hits: int = 2               # frames that must agree before turning towards it
     confirm_score: float = 0.5       # mean over the second look
     look_frames: int = 8
-    standoffs: tuple = (0.015, 0.009, 0.022)   # m from camera to lesion; tried in turn if it is lost
+    settle_frames: int = 6           # wait for the hand to stop before those
+    standoffs: tuple = (0.015, 0.022, 0.030)   # m from camera to lesion; if it is lost, look from further back
+    max_dismissals: int = 2          # a place dismissed once gets another chance if it is seen again
     closer_step: float = 0.005
-    approach_timeout: float = 12.0
+    approach_timeout: float = 15.0
     max_questions: int = 3
     max_seconds: float = 180.0
 
@@ -117,7 +119,8 @@ class Inspector:
             if d.kind not in self.kinds:
                 continue
             place = self.scene.locate(d)
-            if any(self.scene.same_place(place, f.place) for f in self.findings):
+            known = [f for f in self.findings if self.scene.same_place(place, f.place)]
+            if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_dismissals:
                 continue
             for t in self.tracks:
                 if self.scene.same_place(place, t[0]):
@@ -167,6 +170,9 @@ class Inspector:
     def _second_look(self, f):
         """Hold still, look at several frames, and average. True if it is still a lesion."""
         self.phase, self.caption = 'second look', f'Looking again {f.place.describe()}.'
+        for _ in range(self.cfg.settle_frames):
+            self.scene.hold(f.place, self.dt)
+            self._look()
         votes, best = {}, None
         for _ in range(self.cfg.look_frames):
             self.scene.hold(f.place, self.dt)
