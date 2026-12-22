@@ -15,6 +15,9 @@ Every body is treated as a cylinder of radius a moving inside a bore of radius R
   1 = fully blocked ahead.
 * Lateral and tumbling motion: `lateral_factor` x c_shear across the axis, and a tumbling
   damping c_lat L^2 / 12. Rough (slender-body ratio); contact with the wall dominates anyway.
+* Form drag across the cable, 1/2 rho Cd D L v^2, with Cd = `drag_coefficient` (0 = off, as in the
+  narrow phantoms, where the wall is always within a millimetre). In a wide water-filled bore it
+  is what stops a thin cable from whipping when the tip jumps free.
 * Background flow: the fluid moves along the body axis at u(t) = u_mean (1 + A sin 2 pi f t);
   drag acts on the velocity relative to it. Positive u flows the same way as insertion.
 * Buoyancy on every body: rho_fluid V g upward.
@@ -49,6 +52,7 @@ class FluidParams:
     pulsatility: float = 0.0             # relative amplitude of the pulsatile part
     pulse_hz: float = 1.2                # heart rate, Hz
     lateral_factor: float = 2.0
+    drag_coefficient: float = 0.0        # across the cable; about 1.2 for a cylinder in open water
 
 
 @dataclass
@@ -106,6 +110,9 @@ class FluidDrag:
         self.site_id = sim.site_id
         self.mag_r, self.mag_l = tip['magnet_radius'], tip['magnet_length']
         self.v_mag = math.pi * self.mag_r ** 2 * self.mag_l
+        if tip.get('shell_radius', 0.0) > 0:          # drag and buoyancy of the capsule around it
+            self.mag_r, self.mag_l = tip['shell_radius'], tip['shell_length']
+            self.v_mag = math.pi * self.mag_r ** 2 * (self.mag_l - 2 / 3 * self.mag_r)
         self.v_seg = math.pi * self.r_teth ** 2 * self.seg_len
         self.g = np.asarray(cfg['sim']['gravity'], float)
         self.entry, self.entry_axis = sim.info['phantom'].entry()
@@ -139,6 +146,13 @@ class FluidDrag:
         v_ax = np.einsum('ij,ij->i', v_rel, axis)
         v_lat = v_rel - v_ax[:, None] * axis
         f = -(self.c_seg_ax * v_ax[:, None] * axis + p.lateral_factor * self.c_seg_sh * v_lat)
+        if p.drag_coefficient > 0.0:
+            k = 0.5 * p.density * p.drag_coefficient * 2 * self.r_teth * self.seg_len
+            c = k * np.linalg.norm(v_lat, axis=1)
+            # Explicit force: never take out more than half of a segment's velocity in one step.
+            m = self.sim.model
+            c = np.minimum(c, 0.5 * m.body_mass[ids] / m.opt.timestep)
+            f -= c[:, None] * v_lat
         f += -p.density * self.v_seg * self.g       # buoyancy
         f[~inside] = 0.0                             # still outside the phantom: in air
         xf = d.xfrc_applied
