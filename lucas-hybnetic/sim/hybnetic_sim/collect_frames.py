@@ -14,9 +14,15 @@ Every `--every`-th control step (10 Hz), if the tip has moved, it saves the 64x6
     action                          decision taken from this frame (-1 between decisions)
     found                           1 if STOP here would count as success
     bead_ahead_mm                   arc distance from the magnet to the bead in this tube (nan if none)
-    bead_colour                     colour name of the bead in this tube ('' if none)
-    px_<colour>                     pixels of each colour's bead in view (geometry only: no fog,
-                                    so a far bead counts even if too dim to see in the image)
+    bead_colour                     what is in this tube: a bead colour, or with --task lesion one of
+                                    bump / rough / narrowing / decoy ('' if nothing)
+    target                          what the episode asks for: 'red', or bump / rough / narrowing
+    px_target, px_decoy, px_other   pixels in view of the target finding, of red decoys, and of any
+                                    other finding (geometry only: no fog, so a far finding counts
+                                    even if too dim to see in the image)
+    px_<colour>                     pixels of each colour's bead in view (task 'colour')
+    led_kelvin, murky               LED colour temperature and whether the medium was murky
+    wall_r, wall_g, wall_b          the episode's wall colour (for held-out-colour tests)
     roll_deg                        camera roll against gravity
     viscosity_mPa_s, fog_end_mm, led, noise_std   the episode's randomisation
 
@@ -28,16 +34,19 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import traceback
 from pathlib import Path
 
 import numpy as np
 
-from .search_demo import DFSPolicy
+from .search_demo import DFSPolicy, OraclePolicy
 from .search_env import ACTION_NAMES, COLOURS, SearchConfig, TipCameraSearchEnv
 
 LABELS = ['episode', 'step', 'sim_time', 'tube', 'red_outlet', 'at_decision', 'action', 'found',
-          'bead_ahead_mm', 'bead_colour'] + [f'px_{c}' for c in COLOURS] + \
-         ['roll_deg', 'viscosity_mPa_s', 'fog_end_mm', 'led', 'noise_std']
+          'bead_ahead_mm', 'bead_colour', 'target', 'px_target', 'px_decoy', 'px_other'] + \
+         [f'px_{c}' for c in COLOURS] + \
+         ['roll_deg', 'viscosity_mPa_s', 'fog_end_mm', 'led', 'led_kelvin', 'murky', 'noise_std',
+          'wall_r', 'wall_g', 'wall_b']
 
 
 class Collector:
@@ -52,11 +61,20 @@ class Collector:
 
     def _labels(self, img, at_decision):
         env = self.env
-        seg = env.cam.segmentation()
+        try:
+            seg = env.cam.segmentation()
+        except IndexError:
+            # Rare: MuJoCo's segmentation read-back returns an id past the scene's geom list.
+            # Without a trustworthy label the frame is skipped rather than saved as a negative.
+            return
         px = {c: 0 for c in COLOURS}
+        groups = {'px_target': 0, 'px_decoy': 0, 'px_other': 0}
         for tube, b in env.beads.items():
-            g = env.target_geoms[env.outlets.index(tube)]
-            px[b['colour']] += int((seg == g).sum())
+            n = int(np.isin(seg, env.finding_geoms(tube)).sum())
+            if b['kind'] == 'bead':
+                px[b['colour']] += n
+            key = 'px_target' if tube == env.red_outlet else ('px_decoy' if b['kind'] == 'decoy' else 'px_other')
+            groups[key] += n
         bead = env.beads.get(env.cur)
         ahead = math.nan
         if bead is not None:
@@ -71,8 +89,13 @@ class Collector:
                'roll_deg': round(math.degrees(env.cam.roll()), 1),
                'viscosity_mPa_s': round(env.sim.fluid.p.viscosity * 1e3, 3),
                'fog_end_mm': round(v.fog_end * 1e3, 1), 'led': round(v.led_intensity, 3),
+               'led_kelvin': round(v.extra.get('led_kelvin', 6500.0)), 'murky': int(v.extra.get('murky', False)),
+               'wall_r': round(float(v.wall_rgba[0]), 3), 'wall_g': round(float(v.wall_rgba[1]), 3),
+               'wall_b': round(float(v.wall_rgba[2]), 3),
+               'target': env.target_kind or env.sc.target_colour,
                'noise_std': round(v.noise_std, 2)}
         row.update({f'px_{c}': n for c, n in px.items()})
+        row.update(groups)
         self.rows.append(row)
         self.images.append(img)
 
@@ -101,31 +124,46 @@ def main():
                     help='skip a frame if the tip moved less than this since the last one')
     ap.add_argument('--explore', type=float, default=0.15, help='chance of a random decision')
     ap.add_argument('--image-size', type=int, default=64)
+    ap.add_argument('--task', choices=('colour', 'lesion'), default='colour',
+                    help="'lesion': wall-coloured bump / rough patch / narrowing targets plus red decoys")
+    ap.add_argument('--target', default=None, choices=('bump', 'rough', 'narrowing'),
+                    help='task lesion: always ask for this lesion (default: random each episode)')
+    ap.add_argument('--murky', type=float, default=0.0, help='chance of a murky medium per episode')
     a = ap.parse_args()
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    env = TipCameraSearchEnv(SearchConfig(image_size=a.image_size))
+    sc = SearchConfig(image_size=a.image_size, task=a.task, target_kind=a.target)
+    sc.visual.murky_prob = a.murky
+    env = TipCameraSearchEnv(sc)
     col = Collector(env, a.every, a.min_move_mm)
-    policy = DFSPolicy(env)
+    # Colour task: the camera-only DFS. Lesion task: the colour DFS can't see wall-coloured lesions,
+    # so drive with the oracle (it knows the target outlet) and rely on --explore for wrong branches.
+    policy = DFSPolicy(env) if a.task == 'colour' else OraclePolicy(env)
     rng = np.random.default_rng(a.worker)
     seed0 = 10000 * (a.worker + 1)
     outcomes = []
     for k in range(a.episodes):
         col.episode = seed0 + k
         col.last_p = None
-        obs, _ = env.reset(seed=seed0 + k)
-        policy.reset()
-        while True:
-            act = policy(obs)
-            if rng.random() < a.explore:
-                act = int(rng.integers(4))
-            col.decision(obs, act)
-            obs, _, term, trunc, info = env.step(act)
-            if term or trunc:
-                col.decision(obs, -1)
-                outcomes.append(info['episode_stats']['outcome'])
-                break
+        try:
+            obs, _ = env.reset(seed=seed0 + k)
+            policy.reset()
+            while True:
+                act = policy(obs)
+                if rng.random() < a.explore:
+                    act = int(rng.integers(4))
+                col.decision(obs, act)
+                obs, _, term, trunc, info = env.step(act)
+                if term or trunc:
+                    col.decision(obs, -1)
+                    outcomes.append(info['episode_stats']['outcome'])
+                    break
+        except Exception:
+            # A rare sim/geometry failure should cost one episode, not the worker. Frames already
+            # recorded in this episode are kept: each one is labelled on its own.
+            traceback.print_exc()
+            outcomes.append('error')
         print(f'episode {seed0 + k}: {outcomes[-1]}, {len(col.rows)} frames so far', flush=True)
         if (k + 1) % 10 == 0 or k + 1 == a.episodes:
             save(out, a.worker, col)

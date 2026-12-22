@@ -142,7 +142,7 @@ def _annotate_top(img_rgb, env, tip_pos):
     def px(p):
         return int(round(cal['origin_u'] - p[2] * s)), int(round(cal['origin_v'] + p[0] * s))
     for tube, b in env.beads.items():
-        rgb = env.sim.model.geom_rgba[env.target_geoms[env.outlets.index(tube)], :3]
+        rgb = env.sim.model.geom_rgba[env.finding_geoms(tube)[0], :3]
         col = tuple(int(255 * c) for c in rgb[::-1])
         cv2.circle(img, px(b['pos']), 7, col, -1)
         cv2.circle(img, px(b['pos']), 7, (40, 40, 40), 1)
@@ -190,12 +190,16 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--red-outlet', default=None, help='force the red bead into this outlet tube')
     ap.add_argument('--no-randomise', action='store_true')
+    ap.add_argument('--task', choices=('colour', 'lesion'), default='colour',
+                    help="'lesion': find a wall-coloured bump / rough patch / narrowing among red decoys; "
+                         "the colour DFS then acts as the colour-filter baseline")
+    ap.add_argument('--target', default=None, help='task lesion: bump, rough or narrowing (default random)')
     ap.add_argument('--low-level-run', default=None, help='PPO run dir for the low-level controller')
     ap.add_argument('--video', default=None)
     ap.add_argument('--out', default=None, help='write eval json here')
     a = ap.parse_args()
 
-    sc = SearchConfig(randomise=not a.no_randomise)
+    sc = SearchConfig(randomise=not a.no_randomise, task=a.task, target_kind=a.target)
     env = TipCameraSearchEnv(sc, low_level_run=a.low_level_run, record=bool(a.video))
     policy = POLICIES[a.policy](env)
     opts = {'red_outlet': a.red_outlet} if a.red_outlet else None
@@ -206,7 +210,7 @@ def main():
     for k in range(a.episodes):
         print(f'episode {k} seed {a.seed + 100 + k}')
         st, _ = run_episode(env, policy, a.seed + 100 + k, opts)
-        print('  ->', st['outcome'], f"{st['sim_time']:.1f}s", st['beads'], f"red in {st['red_outlet']}")
+        print('  ->', st['outcome'], f"{st['sim_time']:.1f}s", st['beads'], f"target in {st['red_outlet']}")
         rows.append(st)
     if rows:
         summary = {'policy': a.policy, 'episodes': len(rows),

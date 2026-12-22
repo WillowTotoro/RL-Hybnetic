@@ -1,0 +1,70 @@
+{
+  "env": {
+    "mode": "residual",
+    "force_max": 0.008,
+    "max_field_offset": 1.5707963267948966,
+    "control_hz": 10.0,
+    "max_seconds": 90.0,
+    "timestep": 0.001,
+    "max_heading_offset": 0.3490658503988659,
+    "pull_scale_min": 0.0,
+    "pull_scale_max": 2.5,
+    "field_scale_min": 0.3,
+    "field_scale_max": 1.5,
+    "tracker_noise": 0.0003,
+    "success_depth": 0.005,
+    "wrong_depth": 0.01,
+    "stall_seconds": 10.0,
+    "targets": [
+      "left",
+      "middle",
+      "right"
+    ],
+    "randomise_friction": 0.3,
+    "randomise_moment": 0.15,
+    "reward": {
+      "w_progress": 1.0,
+      "w_speed": 1.0,
+      "w_contact": 0.05,
+      "w_time": 0.01,
+      "r_success": 10.0,
+      "r_wrong": 10.0,
+      "r_stall": 10.0,
+      "v_safe": 0.01,
+      "f_ref": 0.01
+    }
+  },
+  "preset": null,
+  "set": [
+    "tip.magnet_radius=0.0015",
+    "tip.magnet_length=0.003",
+    "tip.dipole_moment=0.0219",
+    "steering.field=0.005",
+    "steering.pull=0.00135",
+    "steering.pull_turn=0.0027"
+  ],
+  "args": {
+    "steps": 150000,
+    "envs": 4,
+    "out": "/home/user/runs/ppo5_3mm_90s",
+    "seed": 0,
+    "save_every": 20000,
+    "resume": "/home/user/runs/ppo4_3mm/final_model.zip",
+    "preset": null,
+    "set": [
+      "tip.magnet_radius=0.0015",
+      "tip.magnet_length=0.003",
+      "tip.dipole_moment=0.0219",
+      "steering.field=0.005",
+      "steering.pull=0.00135",
+      "steering.pull_turn=0.0027"
+    ],
+    "n_steps": 512,
+    "lr": 0.0003,
+    "mode": "residual",
+    "max_heading_offset_deg": 20.0,
+    "field_scale_min": 0.3,
+    "max_seconds": 90.0,
+    "log_std_init": null
+  }
+}

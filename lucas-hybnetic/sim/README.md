@@ -171,7 +171,7 @@ controller carries them out in full physics at 10 Hz.
   - wall colour and translucency;
   - LED brightness;
   - fog range of 80–200 mm (clear fluid; use 20–90 mm with reddish fog for turbid fluid);
-  - bead size, depth (12–28 mm into the outlet), wall angle and colour jitter;
+  - bead size, depth (8–18 mm into the outlet), wall angle and colour jitter;
   - sensor noise.
 - **Distractors:** each one has a 35% chance of being a hard negative (orange or magenta)
   and a 15% chance of being missing altogether.
@@ -215,13 +215,13 @@ controller carries them out in full physics at 10 Hz.
 ```bash
 cd lucas-hybnetic/sim
 pip install -r requirements.txt          # plus torch (the CPU build is enough)
-./train_step1.sh /path/to/ppo5_3mm_90s/final_model.zip runs/ppo6_search      # 400k steps
+./train_step1.sh        # resumes models/ppo5_3mm_90s (PPO run 5), 400k steps into runs/ppo7_search
 ```
 
 What the script does:
 - **Randomises the fluid:** viscosity is log-uniform over 1.3–12 mPa·s, plus the piston fraction, flow and pulse (`--randomise-fluid`).
 - **Randomises the drives:** a magnet speed cap of 60–220°/s and a command lag of 0–120 ms (`--randomise-drives`).
-- **Counts success later:** at 30 mm into the outlet, past the search beads, instead of 5 mm (`--success-depth-mm 30`).
+- **Counts success at 5 mm into the outlet** (`--success-depth-mm 5`). Run 6 used 30 mm and failed on the far-right outlet: the pull there is only 1.6–2.0 mN, so the magnet stalls 5–8 mm in. With all randomisation on, PPO run 5 reached 5 mm on the right 16/16 times. The beads now sit 8–18 mm deep, within the camera's stop window (up to 14 mm ahead) from there.
 - **Evaluates at the end:** it writes `eval.json` and `learning_curves.png` into the run folder.
 
 The observation and action spaces are unchanged, so `--resume` continues run 5's network. It
@@ -249,3 +249,63 @@ The labels come for free from the sim:
 - the episode's fluid and lighting.
 
 The output is `data/frames/frames_w<k>.npz`, which holds the images and the label arrays, plus a `.csv` of the labels.
+
+## Lesion task (shape and texture, not colour)
+
+`SearchConfig(task='lesion')` swaps the coloured beads for findings painted the same colour as the
+wall, so a colour filter cannot pick them out:
+
+- `bump`: a raised dome on the wall (1.0 to 1.6 mm radius)
+- `rough`: a 3 to 5 mm patch of small nodules
+- `narrowing`: a band that closes 30 to 50 % of the bore radius (visual only, it has no collision)
+- `decoy`: a flat red disc painted on the wall; never the target
+
+Each episode asks for one of bump / rough / narrowing (one-hot in `obs['state']`, `info['target']`).
+The LED colour temperature is randomised 2700 to 6500 K, and `visual.murky_prob` (default 0) adds a
+murky medium. Try it:
+
+    python -m hybnetic_sim.search_demo --task lesion --policy oracle --episodes 6
+    python -m hybnetic_sim.search_demo --task lesion --policy dfs   --episodes 6   # colour-filter baseline
+    python -m hybnetic_sim.collect_frames --task lesion --episodes 200 --worker 0 --out data/frames_lesion
+
+The frame collector adds `target`, `px_target`, `px_decoy`, `px_other`, `led_kelvin` and `murky`.
+
+### Zero-shot VLM test on lesion frames
+
+    pip install transformers accelerate pillow opencv-python-headless torchvision   # torchvision: Qwen processor needs it
+    python -m hybnetic_sim.vlm_eval --frames data/frames_lesion --n 400 --out runs/vlm_zero_shot
+
+Asks Qwen2.5-VL-7B "is there a <bump / rough patch / narrowing> in view?" under five context
+conditions (none, generic, correct domain card, wrong domain card, card + 4 labelled examples) and
+compares it with the colour filter. Writes `answers.csv` and `summary.json`. `--backend dummy` tests
+the pipeline without a model.
+
+Then fit the yes/no cutoff per condition from the saved scores (no GPU; episode-grouped
+cross-fitting, so no frame is judged with a cutoff fitted on its own episode; 95 % CIs by
+bootstrap over episodes):
+
+    python -m hybnetic_sim.vlm_threshold --run runs/vlm_zero_shot
+
+### LoRA fine-tune (Qwen2.5-VL-7B, one 24 GB GPU)
+
+    pip install peft
+    python -m hybnetic_sim.vlm_lora --frames data/frames_lesion data/frames_narrowing --out runs/vlm_lora
+
+Splits by episode, holds out an LED band (4500-5000 K) and the top 10 % of wall hues for testing,
+trains on balanced positives / hard negatives / easy negatives (narrowings drawn twice as often),
+and compares the base model (bare question and 4 labelled examples) with the LoRA model on the same
+test frames, cutoffs fitted on a validation split. `--dry-run` prints the split only.
+Narrowing frames taken from inside the band (closer than 4 mm, or over 1500 target pixels) are
+left out: the image shows flat wall there, not a ring.
+
+### Baseline and new-lesion test
+
+    python -m hybnetic_sim.cnn_baseline --frames data/frames_lesion data/frames_narrowing   # same test frames as vlm_lora
+    for h in narrowing bump rough; do
+      python -m hybnetic_sim.vlm_holdout --hide $h --frames data/frames_lesion data/frames_narrowing
+    done
+
+`vlm_holdout` removes one lesion type from training, then asks Qwen about it with only its name,
+a correct description, a wrong description, a few labelled examples, or description plus examples,
+and gives a CNN trained on the other types the same examples. Cutoffs come from known-type
+validation frames only; AUROC is reported alongside.

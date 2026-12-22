@@ -100,6 +100,8 @@ class EnvConfig:
     # Fluid in the tube (fluid.py): viscosity log-uniform around normal blood, piston effect,
     # background flow. Off by default so earlier runs stay comparable.
     randomise_fluid: bool = False
+    fluid_viscosity_range: tuple | None = None    # mPa s, log-uniform; None = fluid.py default 1.3-12
+    fluid_density_range: tuple | None = None      # kg/m^3; None = 1000-1100
     # Magnet drives: speed cap and command lag (inverse-solver rate + bus), redrawn per episode.
     randomise_drives: bool = False
     magnet_speed_deg_range: tuple = (60.0, 220.0)
@@ -234,7 +236,13 @@ class HybneticBranchEnv(gym.Env):
             from .fluid import FluidDrag, FluidRandomisation
             if self.sim.fluid is None:
                 self.sim.fluid = FluidDrag(self.sim)
-            self.sim.fluid.set_params(FluidRandomisation().sample(rng))
+            fr = FluidRandomisation()
+            if self.ec.fluid_viscosity_range is not None:
+                lo, hi = self.ec.fluid_viscosity_range
+                fr.viscosity_nominal, fr.viscosity_spread = 1e-3 * math.sqrt(lo * hi), math.sqrt(hi / lo)
+            if self.ec.fluid_density_range is not None:
+                fr.density_range = tuple(self.ec.fluid_density_range)
+            self.sim.fluid.set_params(fr.sample(rng))
         if self.ec.randomise_drives:
             self.sim.max_mag_speed = math.radians(rng.uniform(*self.ec.magnet_speed_deg_range))
             self.sim.command_latency = float(rng.uniform(*self.ec.latency_range))
