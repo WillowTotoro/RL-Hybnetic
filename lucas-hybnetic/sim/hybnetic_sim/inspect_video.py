@@ -49,10 +49,10 @@ class InspectVideo(VideoWriter):
     def _pixel(self, p):
         """World point -> pixel in the top view (perspective camera looking straight down)."""
         r = p - np.asarray(self.cam.lookat)
-        depth = self.cam.distance - r[1]
-        f = 0.5 * self.H / np.tan(np.radians(45.0) / 2)
-        # Image up is +X, so image right is -Z when looking down.
-        return int(self.W / 2 - f * r[2] / depth), int(self.H / 2 - f * r[0] / depth)
+        c = self.top.scene.camera[0]
+        f = 0.5 * self.H * c.frustum_near / c.frustum_top / (self.cam.distance - r[1])
+        # Looking down with +X up in the picture, +Z points right.
+        return int(self.W / 2 + f * r[2]), int(self.H / 2 - f * r[0])
 
     def __call__(self, ins):
         sim = self.scene.sim
@@ -88,7 +88,7 @@ class InspectVideo(VideoWriter):
         _text(eye, 'tip camera', (10, 22), 0.55, (255, 255, 255))
         cue = self.scene.cue()
         if cue and ins.phase != 'done':
-            _text(top, f'Hand: {cue}', (14, 56), 0.65, (180, 50, 50) if cue in ('hold', 'pull back') else (40, 130, 70), 2)
+            _text(top, f'Hand: {cue}', (14, 56), 0.65, (180, 50, 50) if not cue.startswith('let') else (40, 130, 70), 2)
         body = np.hstack([top, np.vstack([near, eye])])
         name, colour = PHASES[ins.phase]
         strip = np.full((84, body.shape[1], 3), 255, np.uint8)

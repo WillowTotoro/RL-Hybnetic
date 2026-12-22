@@ -27,17 +27,19 @@ SHAPES = {'cylinder': 1.0, 'ring': 0.84, 'sphere': 2.0 / 3.0}   # volume against
 class World:
     """The robot and what changes from run to run. Ranges are guesses until measured.
 
-    The robot is a soft silicone string with a small tip that carries an N52 magnet and a camera,
-    fed by hand. String thickness and stiffness, and the size a camera adds, are assumptions."""
+    The robot is a soft silicone string with a small tip that carries an N52 magnet and a camera.
+    The string is too soft to push: the magnets pull the tip in, and a hand outside lets the string
+    slide, holds it, or pulls it back. Its thickness is estimated from a photo (about 1 mm); its
+    stiffness and the size a camera adds are assumptions."""
 
     friction: float = 0.2                # tip and string against the wall
-    string_mm: float = 2.0
+    string_mm: float = 1.0
     string_modulus: float = 3e6          # Pa, silicone rubber
     string_density: float = 1150.0
     magnet_shape: str = 'cylinder'       # cylinder | ring | sphere
     magnet_mm: tuple = (4.0, 6.0)        # diameter, length along the string
     tip_mm: tuple = (6.0, 12.0)          # rounded tip around magnet, camera and LED
-    feed: str = 'hand'                   # hand | motor | loose (magnets alone, nobody holds the string)
+    hand: bool = True                    # False: nobody holds the string, magnets alone
     hand_delay: float = 0.4              # s from a cue to the hand doing it
     hand_noise: float = 0.3              # how uneven the hand's speed is
     viscosity: float = 4.0e-3            # Pa s; 4 = whole blood, or about 40 % glycerol in water
@@ -60,7 +62,7 @@ class World:
         shape = str(rng.choice(list(SHAPES)))
         d = float(rng.uniform(3.0, 6.0))
         magnet = (d, d if shape == 'sphere' else float(rng.uniform(3.0, 10.0)))
-        world = dict(friction=log(0.1, 0.4), string_mm=float(rng.uniform(1.0, 3.0)), string_modulus=log(1e6, 1e7),
+        world = dict(friction=log(0.1, 0.4), string_mm=float(rng.uniform(0.7, 1.5)), string_modulus=log(1e6, 1e7),
                      magnet_shape=shape, magnet_mm=magnet,
                      tip_mm=World.tip_for(magnet, float(rng.uniform(1.0, 2.0)), float(rng.uniform(5.0, 7.0))),
                      hand_delay=float(rng.uniform(0.2, 0.7)), hand_noise=float(rng.uniform(0.1, 0.5)),
@@ -70,10 +72,12 @@ class World:
         return World(**{**world, **fixed})
 
 
-class HandFeed:
-    """A person feeding the string. Does what the cue said `delay` seconds ago, at an uneven speed."""
+class Hand:
+    """A person at the string. Does what the cue said `delay` seconds ago, at an uneven speed.
 
-    SPEED = {'feed': 1.0, 'feed slowly': 0.4, 'hold': 0.0, 'pull back': -0.6}
+    The speed is how fast the string may slide through the fingers; the hand never pushes."""
+
+    SPEED = {'let it slide': 1.5, 'let it slide slowly': 0.5, 'hold': 0.0, 'pull back': -0.6}
 
     def __init__(self, delay, noise, speed, seed=0):
         self.delay, self.noise, self.speed = delay, noise, speed
@@ -119,28 +123,28 @@ class InspectSteering(ColonSteering):
     STUCK_S = 2.5
     BACK_PULL = 0.010            # N, easing back before a retry
 
-    FEED_FORCE = 0.10            # N, the most the feeder pushes or pulls
-    FEED_BIAS = 0.006            # N, pull that keeps the body straight
-    SLACK = 0.006                # m of extra body inside at which the feeder waits for the tip
+    HAND_FORCE = 0.10            # N, the most the hand brakes or pulls
+    HOLD_BIAS = 0.006            # N, pull that keeps the body straight
+    SLACK = 0.006                # m of extra body inside at which the hand waits for the tip
 
-    def __init__(self, sim, feed='loose', hand=None, **kw):
+    def __init__(self, sim, hand=None, **kw):
         super().__init__(sim, **kw)
-        self.fed, self.hand = feed != 'loose', hand
+        self.hand = hand
         # What the four magnets can really pull with this tip magnet, and what a miss costs.
         self.MAX_PULL = min(self.MAX_PULL, 0.18 * abs(sim.moment))
         self.BACK_PULL = min(self.BACK_PULL, 0.4 * self.MAX_PULL)
-        self.FEED_BIAS = min(self.FEED_BIAS, 0.5 * self.MAX_PULL)
+        self.HOLD_BIAS = min(self.HOLD_BIAS, 0.5 * self.MAX_PULL)
         self.force_unit = min(0.006, 0.4 * self.MAX_PULL)
         self.cue = 'hold'
 
     def reset(self):
         super().reset()
-        if self.fed:
+        if self.hand:
             m = self.sim.model
             kp = 200.0
             m.actuator_gainprm[0, 0], m.actuator_biasprm[0, 1] = kp, -kp
             m.actuator_forcelimited[0] = 1
-            m.actuator_forcerange[0] = (-self.FEED_FORCE, self.FEED_FORCE)
+            m.actuator_forcerange[0] = (-self.HAND_FORCE, 0.0)          # it can brake and pull, not push
             self.sim.insertion_target = self.sim.insertion
             self.offset = self.sim.insertion - self._pose()[1]
         self.ref_sign = 0
@@ -180,20 +184,19 @@ class InspectSteering(ColonSteering):
         pull = float(np.clip(self.level + self.KV * (ref - v), -self.MAX_PULL, self.MAX_PULL))
         if self.retrying:
             pull = sign * (-self.BACK_PULL if backing else self.MAX_PULL)
-        if self.fed:
+        if self.hand:
             slack = (sim.insertion - s) - self.offset
             if ref > 0:
-                self.cue = 'hold' if slack > self.SLACK else 'feed' if ref > 0.6 * self.speed else 'feed slowly'
+                self.cue = 'hold' if slack > self.SLACK else 'let it slide' if ref > 0.6 * self.speed else 'let it slide slowly'
             else:
                 self.cue = 'pull back' if ref < 0 else 'hold'
             if backing:
-                self.cue = 'pull back' if sign > 0 else 'feed slowly'
-            rate = (self.hand(t, self.cue, dt) if self.hand else
-                    self.speed * HandFeed.SPEED[self.cue])
+                self.cue = 'pull back' if sign > 0 else 'let it slide slowly'
+            rate = self.hand(t, self.cue, dt)
             sim.insertion_target = float(np.clip(sim.insertion_target, sim.insertion - 0.004, sim.insertion + 0.004))
             sim.set_insertion_rate(rate)
             if not self.retrying:                       # the hand sets the speed, the magnets keep it straight
-                pull = max(self.FEED_BIAS if sign >= 0 else 0.0, self.level if sign > 0 else 0.0)
+                pull = max(self.HOLD_BIAS if sign >= 0 else 0.0, self.level if sign > 0 else 0.0)
         side = np.cross(UP, d)
         if aim is not None and not self.retrying:
             h = self._limit(np.asarray(aim, float), d)
@@ -288,9 +291,9 @@ class ColonScene:
         self.camera = TipCamera(self.sim, SIZE, SIZE, view or sample_view(rng, murky), fast=True)
         self.camera.reach = REACH
         self.lesions = Lesions(self.sim)
-        hand = HandFeed(world.hand_delay, world.hand_noise, speed, int(rng.integers(1 << 31))) \
-            if world.feed == 'hand' else None
-        self.steer = InspectSteering(self.sim, head='follow', speed=speed, feed=world.feed, hand=hand)
+        hand = Hand(world.hand_delay, world.hand_noise, speed, int(rng.integers(1 << 31))) \
+            if world.hand else None
+        self.steer = InspectSteering(self.sim, head='follow', speed=speed, hand=hand)
         self.steer.reset()
         self.lesions.place(rng, self.camera.view.wall_rgba[:3], lesions, kinds)
         self.locator = WallLocator(self.phantom, cfg['tip_camera'].get('fovy', 100.0))
@@ -352,8 +355,8 @@ class ColonScene:
         return dict(tip_pos=st.position, tip_axis=st.axis, camera_axes=rot.flatten(), progress=self.progress(),
                     head=self.sim.head, magnet_command=self.sim.magnet_targets, magnet_angles=self.sim.magnet_angles,
                     heading_command=self.steer.command['heading'], pull_command=self.steer.command['pull'],
-                    retrying=self.steer.retrying, feed_cue=self.steer.cue,
-                    string_fed=self.sim.insertion)
+                    retrying=self.steer.retrying, hand_cue=self.steer.cue,
+                    string_in=self.sim.insertion)
 
     def settings(self):
         v = self.camera.view
@@ -370,7 +373,7 @@ class ColonScene:
 
     def cue(self):
         """What the person holding the string should do now."""
-        return self.steer.cue if self.world.feed == 'hand' else ''
+        return self.steer.cue if self.world.hand else ''
 
     def close(self):
         self.camera.close()

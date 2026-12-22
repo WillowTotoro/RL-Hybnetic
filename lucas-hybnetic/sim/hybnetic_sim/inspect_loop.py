@@ -32,7 +32,7 @@ class InspectConfig:
     confirm_score: float = 0.5       # mean over the second look
     look_frames: int = 8
     settle_frames: int = 6           # wait for the hand to stop before those
-    standoffs: tuple = (0.015, 0.022, 0.030)   # m from camera to lesion; if it is lost, look from further back
+    standoffs: tuple = (0.015, 0.008, 0.024)   # m from camera to lesion; if it is lost, closer (behind a fold), then back
     max_dismissals: int = 2          # a place dismissed once gets another chance if it is seen again
     closer_step: float = 0.005
     approach_timeout: float = 15.0
