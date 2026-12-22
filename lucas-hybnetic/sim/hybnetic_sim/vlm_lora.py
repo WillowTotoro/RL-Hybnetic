@@ -58,10 +58,12 @@ def wall_hue(d):
 def make_split(d, lab, a, rng):
     ep = d['episode']
     k = d['led_kelvin'].astype(float)
-    hue = wall_hue(d)
-    hue = (hue + 0.5) % 1.0                     # reds sit near 0/1: unwrap so the band is contiguous
-    q = np.quantile(hue, 1 - a.holdout_wall_quantile)
-    dom = ((k >= a.holdout_kelvin[0]) & (k <= a.holdout_kelvin[1])) | (hue >= q)
+    hue = (wall_hue(d) + 0.5) % 1.0             # reds sit near 0/1: unwrap so the band is contiguous
+    # One hue per episode (the wall is drawn once per episode; the image estimate varies by frame).
+    eps_u, inv = np.unique(ep, return_inverse=True)
+    ep_hue = np.array([np.median(hue[inv == j]) for j in range(len(eps_u))])
+    hot = set(eps_u[ep_hue >= np.quantile(ep_hue, 1 - a.holdout_wall_quantile)].tolist())
+    dom = ((k >= a.holdout_kelvin[0]) & (k <= a.holdout_kelvin[1])) | np.isin(ep, list(hot))
     # Whole episodes: an episode is held-out-domain if any of its frames is (LED and wall are per episode).
     dom_eps = set(np.unique(ep[dom]).tolist())
     rest = np.array(sorted(set(np.unique(ep).tolist()) - dom_eps))
@@ -195,7 +197,8 @@ def main():
                     help='hold out this top fraction of wall hues')
     ap.add_argument('--test-frac', type=float, default=0.15)
     ap.add_argument('--val-frac', type=float, default=0.10)
-    ap.add_argument('--narrowing-weight', type=float, default=2.0)
+    ap.add_argument('--narrowing-weight', type=float, default=1.0,
+                    help='draw narrowing frames this many times as often (frames_narrowing already adds plenty)')
     ap.add_argument('--steps', type=int, default=3000, help='training frames seen')
     ap.add_argument('--accum', type=int, default=8)
     ap.add_argument('--lr', type=float, default=1e-4)
