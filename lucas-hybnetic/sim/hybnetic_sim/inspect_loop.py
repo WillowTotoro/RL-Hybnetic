@@ -322,11 +322,12 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
             unsure=0.2, cfg=None, log=True):
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
     scene = ColonScene(world, rng, lesions=lesions)
     if doctor == 'ask':
-        Path(out).mkdir(parents=True, exist_ok=True)
         doc = ConsoleDoctor(str(Path(out) / 'question.png'))
     else:
         doc = SimDoctor(np.random.default_rng(seed + 10_000), unsure)

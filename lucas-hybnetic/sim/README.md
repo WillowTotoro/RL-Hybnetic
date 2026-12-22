@@ -408,6 +408,24 @@ and at an uneven speed.
 It weighs a few grams or less, the drives need up to a second to change the pull, and in that time
 it moves several centimetres. With the string held it stops.
 
+**Results** (24 seeds not used for tuning or training, `inspect_sweep --first-seed 200 --runs 24`, simulated doctor)
+
+| | |
+|---|---|
+| Reached the end | 23 of 24 (in the other, MuJoCo let the string go through the wall) |
+| Lesions found, confirmed and reported | 41 of 49, all 41 with the right name before the doctor answered |
+| By type | narrowing 16 of 16, rough patch 14 of 16, bump 11 of 17 |
+| Questions to the doctor about nothing | 3 of 47; none about the 20 red-stain decoys |
+| Reported twice | 3 |
+| Position error along the colon | median 2.9 mm, 90 % within 7.6 mm |
+| First noticed from / nearest view | median 55 mm / 20 mm |
+| Time per run | median 57 s simulated |
+
+In 6 of the 8 misses the robot had noticed the place and gone to it, but the second look did not show
+the lesion, so it moved on without asking. The other two were passed without being noticed. The robot
+also made 74 detours (about 3 per run) to places where the second look showed nothing. Magnet shape
+and strength, friction and string thickness made no clear difference, but 24 runs is few for that.
+
 **Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
 cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
 and piston effect 0-1, magnet strength +-15 %, drive speed 60-220 deg/s, command delay 0-0.12 s, the
