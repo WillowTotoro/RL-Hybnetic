@@ -297,3 +297,15 @@ and compares the base model (bare question and 4 labelled examples) with the LoR
 test frames, cutoffs fitted on a validation split. `--dry-run` prints the split only.
 Narrowing frames taken from inside the band (closer than 4 mm, or over 1500 target pixels) are
 left out: the image shows flat wall there, not a ring.
+
+### Baseline and new-lesion test
+
+    python -m hybnetic_sim.cnn_baseline --frames data/frames_lesion data/frames_narrowing   # same test frames as vlm_lora
+    for h in narrowing bump rough; do
+      python -m hybnetic_sim.vlm_holdout --hide $h --frames data/frames_lesion data/frames_narrowing
+    done
+
+`vlm_holdout` removes one lesion type from training, then asks Qwen about it with only its name,
+a correct description, a wrong description, a few labelled examples, or description plus examples,
+and gives a CNN trained on the other types the same examples. Cutoffs come from known-type
+validation frames only; AUROC is reported alongside.
