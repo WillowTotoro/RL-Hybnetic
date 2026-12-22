@@ -646,7 +646,9 @@ class TipCameraSearchEnv(gym.Env):
                 if ok or self._in_tube_now(child):
                     self.cur = child
             else:                                     # outlet: move deeper
-                route = self.low.target
+                # Use the outlet's own route: after a failed manual pull-back the low-level target
+                # can be a sibling's route that does not contain this outlet.
+                route = self.route_of.get(self.cur) or self._route_through(self.cur)
                 end = self._tube_start_on_route(route, self.cur) + _tube_length(self.phantom, self.cur)
                 s_goal = min(self._true_s(route) + sc.approach_mm * 1e-3, end - sc.outlet_margin_mm * 1e-3)
                 ok = self._advance(route, s_goal) if s_goal > self._true_s(route) + 1e-3 else False
@@ -664,6 +666,8 @@ class TipCameraSearchEnv(gym.Env):
                 reward -= sc.r_invalid
             else:
                 route = self.low.target
+                if self.cur not in self.phantom.routes[route]:
+                    route = self._route_through(self.cur)
                 s_goal = self._decision_s(route, par)
                 if sc.manual_retract:
                     ok = self._manual_retract(par)

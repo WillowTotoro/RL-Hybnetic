@@ -279,3 +279,9 @@ Asks Qwen2.5-VL-7B "is there a <bump / rough patch / narrowing> in view?" under 
 conditions (none, generic, correct domain card, wrong domain card, card + 4 labelled examples) and
 compares it with the colour filter. Writes `answers.csv` and `summary.json`. `--backend dummy` tests
 the pipeline without a model.
+
+Then fit the yes/no cutoff per condition from the saved scores (no GPU; episode-grouped
+cross-fitting, so no frame is judged with a cutoff fitted on its own episode; 95 % CIs by
+bootstrap over episodes):
+
+    python -m hybnetic_sim.vlm_threshold --run runs/vlm_zero_shot
