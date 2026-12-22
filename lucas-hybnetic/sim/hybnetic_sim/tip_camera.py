@@ -30,6 +30,7 @@ class TipView:
     led_rgb: tuple = (1.0, 1.0, 1.0)                # LED colour (see led_colour(kelvin))
     ambient: float = 0.04                           # weak fill so far walls are not pure black
     noise_std: float = 3.0                          # sensor noise, grey levels (0-255)
+    gamma: float = 1.0                              # > 1 lifts the dark far end, as a real camera does
     extra: dict = field(default_factory=dict)
 
 
@@ -43,13 +44,14 @@ def led_colour(kelvin):
 
 
 class TipCamera:
-    def __init__(self, sim, width=96, height=96, view: TipView | None = None):
+    def __init__(self, sim, width=96, height=96, view: TipView | None = None, fast=False):
         self.sim = sim
         m = sim.model
         self.cam_id = m.camera('tip').id
         self.led = m.light('tip_led').id
         self.width, self.height = width, height
-        self.renderer = mujoco.Renderer(m, height, width)
+        self.fast = fast                 # coarser round shapes, no antialiasing: about 3x faster
+        self.renderer = self._small_renderer()
         self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = True
         self.wall = np.array([m.geom_contype[i] == 1 and m.geom_conaffinity[i] == 0 and
                               m.geom_bodyid[i] == 0 for i in range(m.ngeom)])
@@ -62,6 +64,36 @@ class TipCamera:
         self.hide = np.array(hide, int)
         self.view = view or TipView()
         self._seg = None
+        # Draw only geoms within this distance (m) and not behind the camera; None = all of them.
+        # In the colon, with thousands of geoms and a short line of sight, this is several times faster.
+        self.reach = None
+
+    def _update(self, renderer):
+        m, d = self.sim.model, self.sim.data
+        if self.reach is None:
+            renderer.update_scene(d, camera=self.cam_id)
+            return
+        rel = d.geom_xpos - d.cam_xpos[self.cam_id]
+        ahead = -rel @ d.cam_xmat[self.cam_id].reshape(3, 3)[:, 2]
+        size = m.geom_rbound
+        group = m.geom_group.copy()
+        m.geom_group[(np.linalg.norm(rel, axis=1) > self.reach + size) | (ahead < -size)] = 5   # not drawn
+        try:
+            renderer.update_scene(d, camera=self.cam_id)
+        finally:
+            m.geom_group[:] = group
+
+    def _small_renderer(self):
+        """Renderer whose buffer is only as big as the image: a full-size one is far slower."""
+        g, q = self.sim.model.vis.global_, self.sim.model.vis.quality
+        saved = g.offwidth, g.offheight, q.numslices, q.numstacks, q.offsamples
+        g.offwidth, g.offheight = self.width, self.height
+        if self.fast:
+            q.numslices, q.numstacks, q.offsamples = 14, 8, 0
+        try:
+            return mujoco.Renderer(self.sim.model, self.height, self.width)
+        finally:
+            g.offwidth, g.offheight, q.numslices, q.numstacks, q.offsamples = saved
 
     def render(self, rng=None):
         m, d = self.sim.model, self.sim.data
@@ -85,12 +117,14 @@ class TipCamera:
             m.vis.map.fogstart = v.fog_start / ext
             m.vis.map.fogend = v.fog_end / ext
             m.vis.rgba.fog[:] = (*v.fog_rgb, 1.0)
-            self.renderer.update_scene(d, camera=self.cam_id)
+            self._update(self.renderer)
             img = self.renderer.render()
         finally:
             (m.geom_rgba[:], m.light_active[:], m.vis.headlight.active, m.vis.map.fogstart,
              m.vis.map.fogend, m.vis.rgba.fog[:], m.light_diffuse[self.led],
              m.vis.headlight.ambient[:], m.vis.headlight.diffuse[:]) = saved
+        if v.gamma != 1.0:
+            img = (255.0 * (np.arange(256) / 255.0) ** (1.0 / v.gamma)).round().astype(np.uint8)[img]
         if v.noise_std > 0 and rng is not None:
             img = np.clip(img.astype(np.int16) + rng.normal(0, v.noise_std, img.shape).astype(np.int16),
                           0, 255).astype(np.uint8)
@@ -99,14 +133,14 @@ class TipCamera:
     def segmentation(self):
         """(H, W) geom id seen at each pixel from the tip camera, -1 for nothing. Ignores fog and light."""
         if self._seg is None:
-            self._seg = mujoco.Renderer(self.sim.model, self.height, self.width)
+            self._seg = self._small_renderer()
             self._seg.enable_segmentation_rendering()
         m = self.sim.model
         saved = m.geom_rgba[self.hide, 3].copy() if len(self.hide) else None
         if len(self.hide):
             m.geom_rgba[self.hide, 3] = 0.0
         try:
-            self._seg.update_scene(self.sim.data, camera=self.cam_id)
+            self._update(self._seg)
             seg = self._seg.render()
         finally:
             if saved is not None:

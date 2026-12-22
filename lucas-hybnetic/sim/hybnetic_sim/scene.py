@@ -244,7 +244,7 @@ def build_model(cfg):
         hid = dict(pos=[0, -1.0, 0], rgba=[1, 1, 1, 0], contype=0, conaffinity=0, group=1)
         spec.worldbody.add_geom(name=f'les{i}_disc', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
                                 size=[0.001, 0.00005, 0], **hid)
-        for k in range(LESION_RING):
+        for k in range(int(cfg['targets'].get('ring_parts', LESION_RING))):
             spec.worldbody.add_geom(name=f'les{i}_ring{k}', type=mujoco.mjtGeom.mjGEOM_BOX,
                                     size=[0.0005, 0.0005, 0.002], **hid)
         for k in range(LESION_ROUGH):
