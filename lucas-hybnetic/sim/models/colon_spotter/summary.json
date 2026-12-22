@@ -1,0 +1,58 @@
+{
+ "random_poses": {
+  "per_kind": {
+   "bump": {
+    "in_view": 242,
+    "found": 0.719,
+    "named_right": 0.62
+   },
+   "rough": {
+    "in_view": 216,
+    "found": 0.648,
+    "named_right": 0.574
+   },
+   "narrowing": {
+    "in_view": 421,
+    "found": 0.907,
+    "named_right": 0.9
+   },
+   "decoy": {
+    "in_view": 199,
+    "found": 0.98,
+    "named_right": 0.955
+   }
+  },
+  "empty_frames": 400,
+  "false_alarm_rate": 0.122,
+  "test_frames": 1500
+ },
+ "train_frames": 19652,
+ "epochs": 6,
+ "driven": {
+  "per_kind": {
+   "bump": {
+    "in_view": 5,
+    "found": 0.0,
+    "named_right": 0.0
+   },
+   "rough": {
+    "in_view": 237,
+    "found": 0.57,
+    "named_right": 0.557
+   },
+   "narrowing": {
+    "in_view": 145,
+    "found": 0.593,
+    "named_right": 0.586
+   },
+   "decoy": {
+    "in_view": 204,
+    "found": 0.995,
+    "named_right": 0.961
+   }
+  },
+  "empty_frames": 836,
+  "false_alarm_rate": 0.071,
+  "test_frames": 1552
+ }
+}

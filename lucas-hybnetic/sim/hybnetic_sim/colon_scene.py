@@ -15,7 +15,7 @@ from .colon_demo import UP, ColonSteering
 from .colon_lesions import KINDS, Lesions, WallLocator, clock
 from .controller import _solve
 from .sim import YTubeSim
-from .spotter import REACH, SIZE, inspection_config, sample_view
+from .spotter import LENS_RECESS, REACH, SIZE, inspection_config, sample_view
 from .tip_camera import TipCamera
 
 
@@ -125,7 +125,6 @@ class InspectSteering(ColonSteering):
 
     HAND_FORCE = 0.10            # N, the most the hand brakes or pulls
     HOLD_BIAS = 0.006            # N, pull that keeps the body straight
-    SLACK = 0.006                # m of extra body inside at which the hand waits for the tip
 
     def __init__(self, sim, hand=None, **kw):
         super().__init__(sim, **kw)
@@ -146,7 +145,6 @@ class InspectSteering(ColonSteering):
             m.actuator_forcelimited[0] = 1
             m.actuator_forcerange[0] = (-self.HAND_FORCE, 0.0)          # it can brake and pull, not push
             self.sim.insertion_target = self.sim.insertion
-            self.offset = self.sim.insertion - self._pose()[1]
         self.ref_sign = 0
         self.family, self.search = None, np.random.default_rng(0)
         self.command = dict(heading=np.zeros(3), pull=0.0)
@@ -185,9 +183,8 @@ class InspectSteering(ColonSteering):
         if self.retrying:
             pull = sign * (-self.BACK_PULL if backing else self.MAX_PULL)
         if self.hand:
-            slack = (sim.insertion - s) - self.offset
             if ref > 0:
-                self.cue = 'hold' if slack > self.SLACK else 'let it slide' if ref > 0.6 * self.speed else 'let it slide slowly'
+                self.cue = 'let it slide' if ref > 0.6 * self.speed else 'let it slide slowly'
             else:
                 self.cue = 'pull back' if ref < 0 else 'hold'
             if backing:
@@ -272,7 +269,7 @@ class ColonScene:
     CONTROL_HZ = 40.0
 
     def __init__(self, world: World, rng, lesions=None, kinds=KINDS, speed=0.010, pieces=1, view=None,
-                 murky=0.0, grid=None):
+                 grid=None):
         self.world, self.rng = world, rng
         solid = SHAPES[world.magnet_shape]
         cfg = inspection_config(magnet=world.magnet_mm, shell=world.tip_mm, friction=world.friction,
@@ -286,10 +283,12 @@ class ColonScene:
         self.sim = YTubeSim(cfg, grid=grid)
         self.phantom = self.sim.info['phantom']
         self.total = self.phantom.route_line('colon')[1][-1]
-        self.nose = 0.5 * cfg['tip']['shell_length'] + 0.0003
+        self.nose = 0.5 * cfg['tip']['shell_length'] - LENS_RECESS
         self.end = self.total - 0.020
-        self.camera = TipCamera(self.sim, SIZE, SIZE, view or sample_view(rng, murky), fast=True)
+        self.camera = TipCamera(self.sim, SIZE, SIZE, view or sample_view(rng), fast=True)
         self.camera.reach = REACH
+        # The camera looks out through the tip, so the tip itself is never in its picture.
+        self.camera.hide = np.append(self.camera.hide, [self.sim.model.geom(n).id for n in ('tip_shell', 'tip_magnet')])
         self.lesions = Lesions(self.sim)
         hand = Hand(world.hand_delay, world.hand_noise, speed, int(rng.integers(1 << 31))) \
             if world.hand else None
@@ -342,11 +341,28 @@ class ColonScene:
         return Place(s, angle, dist, det.kind == 'narrowing')
 
     def same_place(self, a, b):
-        """Close enough to be one lesion. The estimate gets worse with distance."""
-        if abs(a.s - b.s) > 0.010 + 0.25 * max(a.distance, b.distance):
+        """Close enough to be one lesion while tracking it. The estimate gets worse with distance."""
+        return self._near(a, b, 0.010, 70.0)
+
+    def seen_before(self, place, known):
+        """Is this a place already dealt with? Looser than same_place: a lesion seen from the other
+        side, or partly behind a fold, shifts by a few mm and by up to a quarter turn."""
+        return self._near(place, known, 0.015, 110.0)
+
+    @staticmethod
+    def _near(a, b, along, turn):
+        if abs(a.s - b.s) > along + 0.25 * max(a.distance, b.distance):
             return False
-        turn = abs((a.angle - b.angle + math.pi) % (2 * math.pi) - math.pi)
-        return a.ring or b.ring or turn < math.radians(70)
+        d = abs((a.angle - b.angle + math.pi) % (2 * math.pi) - math.pi)
+        return a.ring or b.ring or d < math.radians(turn)
+
+    def ahead(self, place):
+        """How far the place is in front of the tip now, m."""
+        return place.s - self.progress()
+
+    def inspectable(self, place):
+        """Not on the cut ends of the phantom, whose rims look like narrowings."""
+        return 0.035 < place.s < self.total - 0.015
 
     def state(self):
         """Everything worth logging about the robot at this moment."""
@@ -360,7 +376,7 @@ class ColonScene:
 
     def settings(self):
         v = self.camera.view
-        return dict(asdict(self.world), fog_end_mm=1e3 * v.fog_end, led=v.led_intensity, noise=v.noise_std)
+        return dict(asdict(self.world), led=v.led_intensity, noise=v.noise_std)
 
     def problem(self):
         """Reason to stop the run because the physics can no longer be trusted, or None."""

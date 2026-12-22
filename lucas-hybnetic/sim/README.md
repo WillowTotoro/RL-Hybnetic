@@ -373,3 +373,52 @@ magnet -10 %; friction -25 % and magnet +10 %. "Through" is out of 3.
   the 18x24 tip, one 5x10 at friction 0.6, one two-piece run) the cable slipped through the wall,
   which is a simulation fault. Those failures do not count as evidence about the design.
 - MuJoCo's cable needed help: overlapping wall boxes, joint armature and form drag in the water.
+
+## Full inspection loop in the colon (2026-12-22)
+
+One run does everything: drive through the folded colon in blood-like fluid, spot a possible lesion
+from a distance, move closer, hold still and look again, ask the doctor in words, carry on, and
+write a report of what was found and where.
+
+    python -m hybnetic_sim.inspect_loop --seed 3 --video                 # simulated doctor
+    python -m hybnetic_sim.inspect_loop --seed 3 --doctor ask            # you type the doctor's answers
+    python -m hybnetic_sim.inspect_loop --look-for "only look for polyps"
+    python -m hybnetic_sim.inspect_sweep --runs 40 --out runs/inspect_sweep
+    python -m pytest -q test/test_inspect.py
+
+(`MUJOCO_GL=egl` in front on a machine without a display.) Each run folder gets `report.md`,
+`report.json`, the pictures shown to the doctor, `run.mp4` with `--video`, and `flight.npz`: every
+camera frame at 10 Hz with the time, tip pose, magnet angles and commands, the cue to the hand,
+the phase, the detection and the instruction. That is the data a learned policy would need later.
+
+| File | What it does |
+|---|---|
+| `inspect_loop.py` | The loop, the report, the log. Knows nothing about tubes: another organ needs its own scene class. |
+| `colon_scene.py` | The colon as a scene: physics, steering, the hand on the string, what varies between runs. |
+| `colon_lesions.py` | Bumps, rough patches, narrowings and red-stain decoys; pixel to wall position. |
+| `spotter.py` | Small network that finds lesions and says where in the image they are. Makes its own training frames. |
+| `doctor.py` | Understands the doctor's reply (yes, no, "that's a rough patch", closer, further, stop). Asks again if unclear. |
+
+**The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
+camera. The string cannot be pushed. The four magnets pull the tip in, and a person lets the string
+slide, holds it, or pulls it back when the loop says so. The simulated hand reacts 0.2 to 0.7 s late
+and at an uneven speed.
+
+**Why the string must be held.** With the magnets alone the tip does not stay in front of a lesion.
+It weighs a few grams or less, the drives need up to a second to change the pull, and in that time
+it moves several centimetres. With the string held it stops.
+
+**Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
+cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
+and piston effect 0-1, magnet strength +-15 %, drive speed 60-220 deg/s, command delay 0-0.12 s, the
+hand, LED, wall colour and camera noise.
+
+**What it still takes from the simulator**
+- The tip's true position and direction, standing in for ultrasound tracking.
+- The colon's shape. Steering follows the known centreline, and a lesion's position is where the
+  camera ray meets the known wall. Driving in a colon of unknown shape is the next step.
+- The driver is hand-written (`InspectSteering`). The trained policy ppo8 is not used: it learned the
+  branching tube with another magnet.
+- **Clear pictures.** The fluid acts on the motion (drag, piston effect, buoyancy) but the camera sees
+  through it as if it were clear: the fog settings in `tip_camera.py` never reached the renderer.
+- Lesions are painted shapes without contact. Walls are rigid.

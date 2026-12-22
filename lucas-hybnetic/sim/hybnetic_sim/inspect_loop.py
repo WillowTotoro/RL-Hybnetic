@@ -5,7 +5,7 @@
     python -m hybnetic_sim.inspect_loop --look-for "only look for polyps please"
 
 The Inspector below knows nothing about tubes or magnets. It works on a scene with explore,
-approach, hold, see, locate, same_place, progress, finished, state and problem (see colon_scene),
+approach, hold, see, locate, same_place, seen_before, inspectable, ahead, progress, finished, state and problem (see colon_scene),
 a spotter with detect(image), and a doctor with answer(...).
 
 Every run folder gets report.md, report.json, the pictures shown to the doctor, and flight.npz: each
@@ -29,12 +29,13 @@ class InspectConfig:
     look_hz: float = 10.0
     spot_score: float = 0.5          # one frame: worth remembering
     spot_hits: int = 2               # frames that must agree before turning towards it
-    confirm_score: float = 0.5       # mean over the second look
+    confirm_score: float = 0.6       # mean over the second look
     look_frames: int = 8
     settle_frames: int = 6           # wait for the hand to stop before those
     standoffs: tuple = (0.015, 0.008, 0.024)   # m from camera to lesion; if it is lost, closer (behind a fold), then back
     max_dismissals: int = 2          # a place dismissed once gets another chance if it is seen again
     closer_step: float = 0.005
+    nearer_by: float = 0.015         # m; something this much nearer than the target is looked at first
     approach_timeout: float = 15.0
     max_questions: int = 3
     max_seconds: float = 180.0
@@ -103,23 +104,29 @@ class Inspector:
                 self.phase, self.caption = 'explore', ''
                 self.scene.explore(self.dt)
                 track = self._spot(self._look())
-                if track:
-                    self._inspect(track)
+                while track:
+                    track = self._inspect(track)
             self.outcome = 'reached the end'
         except Stop as e:
             self.outcome = str(e)
         self.phase = 'done'
         return self.findings
 
-    def _spot(self, dets):
-        """Remember what is seen, and return a new place once it was seen often enough."""
+    def _spot(self, dets, target=None):
+        """Remember what is seen, and return a new place once it was seen often enough. With a
+        target, only places clearly nearer than that count."""
         now = self.scene.time
         self.tracks = [t for t in self.tracks if now - t[2] < 1.5]
         for d in dets:
             if d.kind not in self.kinds:
                 continue
             place = self.scene.locate(d)
-            known = [f for f in self.findings if self.scene.same_place(place, f.place)]
+            if not self.scene.inspectable(place):
+                continue
+            if target and (self.scene.same_place(place, target) or
+                           self.scene.ahead(place) > self.scene.ahead(target) - self.cfg.nearer_by):
+                continue
+            known = [f for f in self.findings if self.scene.seen_before(place, f.place)]
             if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_dismissals:
                 continue
             for t in self.tracks:
@@ -137,30 +144,39 @@ class Inspector:
         return min(ready, key=lambda t: t[0].distance)
 
     def _inspect(self, track):
+        """Go and look at one place. Returns a nearer place if one turned up on the way there; the
+        first is then left for later, and will be spotted again."""
         place, _, _, first, dist = track
         f = Finding(place, '', 0.0, spotted_at=first, spotted_from=dist)
         for standoff in self.cfg.standoffs:
-            f.place = self._approach(f.place, standoff)
+            f.place, nearer = self._approach(f.place, standoff)
+            if nearer:
+                return nearer
             if self._second_look(f):
                 break
         else:
             f.status, f.time = 'dismissed', self.scene.time
             self.findings.append(f)
-            return
+            return None
         self.findings.append(f)
         self._ask(f, standoff)
+        return None
 
     def _approach(self, place, standoff):
         self.phase, self.caption = 'approach', f'Possible lesion {place.describe()}. Moving closer.'
         t0 = self.scene.time
         while self.scene.time - t0 < self.cfg.approach_timeout:
             there = self.scene.approach(place, standoff, self.dt)
-            seen = self._matching(self._look(), place)
+            dets = self._look()
+            seen = self._matching(dets, place)
             if seen and seen[1].distance <= place.distance:
                 place = seen[1]                            # nearer view, better position
+            nearer = self._spot(dets, place)
+            if nearer:
+                return place, nearer
             if there:
                 break
-        return place
+        return place, None
 
     def _matching(self, dets, place):
         hits = [(d, self.scene.locate(d)) for d in dets if d.kind in self.kinds]
@@ -215,7 +231,7 @@ class Inspector:
             if reply.action in ('closer', 'further'):
                 step = self.cfg.closer_step * (1 if reply.action == 'further' else -1)
                 standoff = float(np.clip(standoff + step, 0.004, 0.035))
-                f.place = self._approach(f.place, standoff)
+                f.place, _ = self._approach(f.place, standoff)
                 keep = f.picture, f.robot_kind, f.score, f.truth
                 if not self._second_look(f):               # lost it: ask with the last good picture
                     f.picture, f.robot_kind, f.score, f.truth = keep
@@ -302,13 +318,13 @@ def write_log(inspector, out):
                         settings=np.array(json.dumps(inspector.scene.settings())), **arrays)
 
 
-def run_one(seed, out=None, look_for='', doctor='sim', vary=True, murky=0.0, lesions=None, video=None, spotter=None,
+def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
             unsure=0.2, cfg=None, log=True):
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
-    scene = ColonScene(world, rng, lesions=lesions, murky=murky)
+    scene = ColonScene(world, rng, lesions=lesions)
     if doctor == 'ask':
         Path(out).mkdir(parents=True, exist_ok=True)
         doc = ConsoleDoctor(str(Path(out) / 'question.png'))
@@ -344,10 +360,9 @@ def main():
     ap.add_argument('--doctor', choices=('sim', 'ask'), default='sim')
     ap.add_argument('--lesions', type=int, help='how many to place, decoys included (default: random 2-4)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, cable and fluid, no variation')
-    ap.add_argument('--murky', type=float, default=0.0, help='chance of a cloudy fluid')
     ap.add_argument('--video', action='store_true')
     a = ap.parse_args()
-    res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.murky, a.lesions,
+    res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
                   str(Path(a.out) / 'run.mp4') if a.video else None)
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))

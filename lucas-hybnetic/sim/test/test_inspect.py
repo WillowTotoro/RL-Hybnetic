@@ -55,6 +55,9 @@ class ToyScene:
     def problem(self): return None
     def locate(self, det): return Place(self.s + det.u, 0.0, det.u)
     def same_place(self, a, b): return abs(a.s - b.s) < 0.01
+    def seen_before(self, a, b): return self.same_place(a, b)
+    def inspectable(self, place): return True
+    def ahead(self, place): return place.s - self.s
     def truth_at(self, det): return int(det.v)
 
     def approach(self, place, standoff, dt):
@@ -116,6 +119,16 @@ def test_doctor_can_stop_the_run():
 def test_only_the_requested_kind_is_followed_up():
     _, doc = _run([('rough', 0.08), ('bump', 0.18)], ['yes'], 'only look for polyps')
     assert doc.asked == ['bump']
+
+
+def test_a_nearer_lesion_is_looked_at_first():
+    class Hidden(ToyScene):                      # the rough patch is behind a fold until 20 mm away
+        def detect(self, image, threshold):
+            return [d for d in super().detect(image, threshold) if d.kind != 'rough' or d.u < 0.02]
+    scene, doc = Hidden([('rough', 0.10), ('bump', 0.12)]), Script('yes', 'yes')
+    ins = Inspector(scene, scene, doc, InspectConfig())
+    ins.run()
+    assert doc.asked == ['rough', 'bump'] and ins.outcome == 'reached the end'
 
 
 def test_second_look_dismisses_what_is_gone():
