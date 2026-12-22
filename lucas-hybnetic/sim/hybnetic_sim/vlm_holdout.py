@@ -67,7 +67,7 @@ def prompt(t, desc=None):
 def cond_turns(d, i, cond, hide, examples):
     desc = {'correct': DEFS[hide][0], 'both': DEFS[hide][0], 'wrong': DEFS[WRONG[hide]][0]}.get(cond)
     turns = []
-    if cond in ('examples', 'both'):
+    if cond in ('examples', 'both') and examples:
         for j, y in examples:
             turns.append((d['images'][j], prompt(hide, desc), 'Yes' if y else 'No'))
     turns.append((d['images'][i], prompt(hide, desc), None))
@@ -104,6 +104,9 @@ def main():
     ap.add_argument('--accum', type=int, default=8)
     ap.add_argument('--lr', type=float, default=1e-4)
     ap.add_argument('--rank', type=int, default=16)
+    ap.add_argument('--qwen-k', default='4,16', help='in-context example counts for Qwen')
+    ap.add_argument('--adapt-k', default='16,64',
+                    help='after the main run, briefly fine-tune the LoRA on this many labelled frames of the new type')
     ap.add_argument('--n-test-hidden', type=int, default=300)
     ap.add_argument('--skip-base', action='store_true')
     ap.add_argument('--skip-qwen', action='store_true', help='CNN only (quick)')
@@ -146,15 +149,17 @@ def main():
     from .cnn_baseline import Trainer
     print('CNN on known types:')
     tr = Trainer(a.cnn_arch, a.device)
+    t_fit = time.time()
     tr.fit(d, lab, draw, a.cnn_steps, 64, 2e-3 if a.cnn_arch == 'small' else 3e-4, log_every=1000)
+    res['timing'] = {'cnn_train_known_s': round(time.time() - t_fit, 1)}
     torch = tr.torch
-    f_test = tr.features(d, test_h)
     val_h = np.flatnonzero(h_split == 'val')
     for k in [int(x) for x in a.cnn_k.split(',')]:
         ex = examples if k == a.k else pick_examples(d, lab, val_h, k, np.random.default_rng(a.seed + k))
         if len(ex) < 2 or len({y for _, y in ex}) < 2:
             continue
         j = np.array([e[0] for e in ex])
+        t_adapt = time.time()
         X = torch.as_tensor(tr.features(d, j))
         mu, sd = X.mean(0), X.std(0) + 1e-6
         y = torch.as_tensor([float(e[1]) for e in ex])
@@ -169,23 +174,36 @@ def main():
             loss.backward()
             return loss
         opt.step(closure)
+        adapt_s = time.time() - t_adapt
+        t_ans = time.time()
         with torch.no_grad():
-            p = torch.sigmoid(((torch.as_tensor(f_test) - mu) / sd) @ w + b).numpy()
+            p = torch.sigmoid(((torch.as_tensor(tr.features(d, test_h)) - mu) / sd) @ w + b).numpy()
+        per_frame = (time.time() - t_ans) / len(test_h)
         # Cutoff: the probe is trained on H itself, so 0.5 is its natural cut; no known-type val needed.
         res[f'cnn_k{len(ex)}'] = report(f'cnn_k{len(ex)}', None, None, p, d, lab, hard, test_h, in_dom,
                                         rng, a.boot, cut=0.5)
+        res[f'cnn_k{len(ex)}'].update(k=len(ex), adapt_s=round(adapt_s, 3), sec_per_frame=round(per_frame, 5))
     del tr
     torch.cuda.empty_cache()
 
     if not a.skip_qwen:
-        conds = ('name', 'correct', 'wrong', 'examples', 'both')
+        qk = [int(x) for x in a.qwen_k.split(',') if x]
+        ex_k = {k: (examples if k == a.k else pick_examples(d, lab, val_h, k, np.random.default_rng(a.seed + k)))
+                for k in qk}
 
         def run_conditions(vlm, tag):
             # Known-type val frames, bare question with their own name: fits the cutoff.
             sv = np.array([vlm.score([(d['images'][i], prompt(t[i]), None)]) for i in val_known])
-            for c in conds:
-                st = np.array([vlm.score(cond_turns(d, i, c, H, examples)) for i in test_h])
-                res[f'{tag}_{c}'] = rep(f'{tag}_{c}', sv, st)
+            runs = [('name', 'name', []), ('correct', 'correct', []), ('wrong', 'wrong', [])]
+            runs += [(f'examples_k{k}', 'examples', ex_k[k]) for k in qk]
+            runs += [(f'both_k{qk[0]}', 'both', ex_k[qk[0]])]
+            for name, c, ex in runs:
+                t1 = time.time()
+                st = np.array([vlm.score(cond_turns(d, i, c, H, ex)) for i in test_h])
+                res[f'{tag}_{name}'] = rep(f'{tag}_{name}', sv, st)
+                res[f'{tag}_{name}'].update(k=len(ex), adapt_s=0.0,
+                                            sec_per_frame=round((time.time() - t1) / len(test_h), 4))
+            return sv
 
         if not a.skip_base:
             print('Off-the-shelf Qwen:')
@@ -219,19 +237,57 @@ def main():
                       f'{(time.time() - t0) / 60:.1f} min', flush=True)
         vlm.model.eval()
         vlm.model.save_pretrained(out / 'adapter')
-        run_conditions(vlm, 'lora')
+        res['timing']['lora_train_known_s'] = round(time.time() - t0, 1)
+        sv = run_conditions(vlm, 'lora')
+
+        # Response to a changed task: a short LoRA update on k labelled frames of the new type,
+        # timed, then the bare question. Each k starts from the known-type adapter.
+        state = {n: p.detach().clone() for n, p in vlm.model.named_parameters() if p.requires_grad}
+        for k in [int(x) for x in a.adapt_k.split(',') if x]:
+            ex = pick_examples(d, lab, val_h, k, np.random.default_rng(a.seed + 100 + k))
+            if len({y for _, y in ex}) < 2:
+                continue
+            with torch.no_grad():
+                for n, p in vlm.model.named_parameters():
+                    if n in state:
+                        p.copy_(state[n])
+            opt = torch.optim.AdamW([p for p in vlm.model.parameters() if p.requires_grad], lr=a.lr)
+            n_steps = min(200, 6 * len(ex))
+            vlm.model.train()
+            t1 = time.time()
+            for step in range(n_steps):
+                j, y = ex[step % len(ex)]
+                desc = DEFS[H][rng.integers(3)] if rng.random() < 0.5 else None
+                m = vlm.margin([(d['images'][j], prompt(H, desc), None)])
+                loss = torch.nn.functional.binary_cross_entropy_with_logits(
+                    m, torch.tensor(float(y), device=vlm.model.device)) / 4
+                loss.backward()
+                if (step + 1) % 4 == 0:
+                    opt.step()
+                    opt.zero_grad()
+            adapt_s = time.time() - t1
+            vlm.model.eval()
+            t1 = time.time()
+            st = np.array([vlm.score(cond_turns(d, i, 'name', H, [])) for i in test_h])
+            name = f'lora_update_k{len(ex)}'
+            res[name] = rep(name, sv, st)
+            res[name].update(k=len(ex), adapt_s=round(adapt_s, 1),
+                             sec_per_frame=round((time.time() - t1) / len(test_h), 4))
 
     res['config'] = {k: (list(v) if isinstance(v, tuple) else v) for k, v in vars(a).items()}
     res['examples'] = [[int(j), int(y)] for j, y in examples]
     (out / 'summary.json').write_text(json.dumps(res, indent=2))
     print(f'\nhidden type: {H}   (AUROC needs no cutoff; bal_acc uses a cutoff from known-type val frames)')
-    print(f'{"":16s} {"auroc":>6s} {"bal_acc [95% CI]":>20s} {"recall":>6s} {"hardFP":>6s}')
+    print(f'{"":18s} {"k":>3s} {"auroc":>6s} {"bal_acc [95% CI]":>20s} {"recall":>6s} {"hardFP":>6s} '
+          f'{"adapt s":>8s} {"s/frame":>8s}')
     for k, v in res.items():
         if isinstance(v, dict) and 'all' in v:
             m = v['all']
             b = m['balanced_accuracy']
-            print(f'{k:16s} {m["auroc"][0]:6.2f}  {b[0]:.2f} [{b[1]:.2f}, {b[2]:.2f}]   '
-                  f'{m["recall"][0]:6.2f} {m["hard_negative_fpr"][0]:6.2f}')
+            print(f'{k:18s} {v.get("k", 0):3d} {m["auroc"][0]:6.2f}  {b[0]:.2f} [{b[1]:.2f}, {b[2]:.2f}]   '
+                  f'{m["recall"][0]:6.2f} {m["hard_negative_fpr"][0]:6.2f} {v.get("adapt_s", 0):8.1f} '
+                  f'{v.get("sec_per_frame", 0):8.4f}')
+    print('timing:', res.get('timing'))
     print('wrote', out / 'summary.json')
 
 
