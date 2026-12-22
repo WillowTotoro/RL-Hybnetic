@@ -19,7 +19,7 @@ are negatives with a decoy or another lesion in view.
 
 The score is P(Yes) from the next-token logits, so we get AUROC as well as accuracy at 0.5.
 
-    pip install transformers accelerate qwen-vl-utils pillow   # once; needs Hugging Face access
+    pip install transformers accelerate pillow opencv-python-headless torchvision   # torch+torchvision for your CUDA
     python -m hybnetic_sim.vlm_eval --frames data/frames_lesion --n 400 --out runs/vlm_zero_shot
 
 Use ``--backend dummy`` to check the pipeline without a model. Writes per-frame ``answers.csv`` and

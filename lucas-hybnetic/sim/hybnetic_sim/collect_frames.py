@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -134,18 +135,24 @@ def main():
     for k in range(a.episodes):
         col.episode = seed0 + k
         col.last_p = None
-        obs, _ = env.reset(seed=seed0 + k)
-        policy.reset()
-        while True:
-            act = policy(obs)
-            if rng.random() < a.explore:
-                act = int(rng.integers(4))
-            col.decision(obs, act)
-            obs, _, term, trunc, info = env.step(act)
-            if term or trunc:
-                col.decision(obs, -1)
-                outcomes.append(info['episode_stats']['outcome'])
-                break
+        try:
+            obs, _ = env.reset(seed=seed0 + k)
+            policy.reset()
+            while True:
+                act = policy(obs)
+                if rng.random() < a.explore:
+                    act = int(rng.integers(4))
+                col.decision(obs, act)
+                obs, _, term, trunc, info = env.step(act)
+                if term or trunc:
+                    col.decision(obs, -1)
+                    outcomes.append(info['episode_stats']['outcome'])
+                    break
+        except Exception:
+            # A rare sim/geometry failure should cost one episode, not the worker. Frames already
+            # recorded in this episode are kept: each one is labelled on its own.
+            traceback.print_exc()
+            outcomes.append('error')
         print(f'episode {seed0 + k}: {outcomes[-1]}, {len(col.rows)} frames so far', flush=True)
         if (k + 1) % 10 == 0 or k + 1 == a.episodes:
             save(out, a.worker, col)

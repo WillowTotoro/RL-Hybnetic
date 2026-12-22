@@ -272,7 +272,7 @@ The frame collector adds `target`, `px_target`, `px_decoy`, `px_other`, `led_kel
 
 ### Zero-shot VLM test on lesion frames
 
-    pip install transformers accelerate pillow
+    pip install transformers accelerate pillow opencv-python-headless torchvision   # torchvision: Qwen processor needs it
     python -m hybnetic_sim.vlm_eval --frames data/frames_lesion --n 400 --out runs/vlm_zero_shot
 
 Asks Qwen2.5-VL-7B "is there a <bump / rough patch / narrowing> in view?" under five context
