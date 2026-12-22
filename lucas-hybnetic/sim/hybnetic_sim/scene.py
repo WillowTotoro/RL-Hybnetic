@@ -19,6 +19,8 @@ MAGNET_POSITIONS = np.array([
 TETHER_PREFIX = 'T'
 LESION_RING = 16      # boxes that make a narrowing (stenosis) band
 LESION_ROUGH = 24     # small spheres that make a rough patch
+LESION_BLOB = 8       # flat discs that make a bleeding spot (held-out finding, colon_lesions.py)
+LESION_MASS = 16      # spheres that make a raised mass with a sunken centre (held-out finding)
 TIP_BODY = f'{TETHER_PREFIX}B_last'
 
 
@@ -249,6 +251,12 @@ def build_model(cfg):
                                     size=[0.0005, 0.0005, 0.002], **hid)
         for k in range(LESION_ROUGH):
             spec.worldbody.add_geom(name=f'les{i}_rough{k}', type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                                    size=[0.0004, 0, 0], **hid)
+        for k in range(LESION_BLOB):
+            spec.worldbody.add_geom(name=f'les{i}_blob{k}', type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                                    size=[0.001, 0.00005, 0], **hid)
+        for k in range(LESION_MASS):
+            spec.worldbody.add_geom(name=f'les{i}_mass{k}', type=mujoco.mjtGeom.mjGEOM_SPHERE,
                                     size=[0.0004, 0, 0], **hid)
     model = spec.compile()
     if tc.get('enabled', False):

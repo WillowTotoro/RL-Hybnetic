@@ -113,7 +113,7 @@ def hide_robot(sim):
             m.geom_rgba[i, 3] = 0.0
 
 
-def collect(frames, seed, murky=0.15):
+def collect(frames, seed, murky=0.15, kinds=None):
     """images, label maps (uint8, 0 or 1 + kind), and scene id of each frame."""
     from .sim import YTubeSim
     rng = np.random.default_rng(seed)
@@ -127,7 +127,7 @@ def collect(frames, seed, murky=0.15):
     k = 0
     while len(imgs) < frames:
         cam.view = sample_view(rng, murky)
-        les.place(rng, cam.view.wall_rgba[:3])
+        les.place(rng, cam.view.wall_rgba[:3], **({'kinds': kinds} if kinds else {}))
         for _ in range(12):
             if les.items and rng.random() < 0.7:          # from far to right next to a lesion
                 s = les.items[rng.integers(len(les.items))]['s'] - rng.uniform(0.012, 0.055)
@@ -295,15 +295,20 @@ def main():
     c.add_argument('--worker', type=int, default=0)
     c.add_argument('--murky', type=float, default=0.15)
     c.add_argument('--out', default='data/colon_frames')
+    c.add_argument('--kinds', default=None,
+                   help='comma list of lesion kinds to place (default KINDS); e.g. add the held-out '
+                        'bleeding,mass for vlm_colon. Label values: 1 + colon_lesions.ALL_KINDS index')
+    c.add_argument('--name', default='colon', help='file prefix: <name>_w<worker>.npz')
     t = sub.add_parser('train')
     t.add_argument('--frames', default='data/colon_frames')
     t.add_argument('--out', default='models/colon_spotter')
     t.add_argument('--epochs', type=int, default=14)
     a = ap.parse_args()
     if a.cmd == 'collect':
-        x, m, s = collect(a.frames, 1000 + a.worker, a.murky)
+        kinds = tuple(a.kinds.split(',')) if a.kinds else None
+        x, m, s = collect(a.frames, 1000 + a.worker, a.murky, kinds)
         Path(a.out).mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(Path(a.out) / f'colon_w{a.worker}.npz', images=x, maps=m, scene=s)
+        np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s)
         print(f'worker {a.worker}: {len(x)} frames, {np.mean([q.any() for q in m]):.0%} with a lesion in view')
     else:
         train([str(p) for p in Path(a.frames).glob('colon_w*.npz')], a.out, a.epochs)
