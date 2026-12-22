@@ -285,3 +285,15 @@ cross-fitting, so no frame is judged with a cutoff fitted on its own episode; 95
 bootstrap over episodes):
 
     python -m hybnetic_sim.vlm_threshold --run runs/vlm_zero_shot
+
+### LoRA fine-tune (Qwen2.5-VL-7B, one 24 GB GPU)
+
+    pip install peft
+    python -m hybnetic_sim.vlm_lora --frames data/frames_lesion data/frames_narrowing --out runs/vlm_lora
+
+Splits by episode, holds out an LED band (4500-5000 K) and the top 10 % of wall hues for testing,
+trains on balanced positives / hard negatives / easy negatives (narrowings drawn twice as often),
+and compares the base model (bare question and 4 labelled examples) with the LoRA model on the same
+test frames, cutoffs fitted on a validation split. `--dry-run` prints the split only.
+Narrowing frames taken from inside the band (closer than 4 mm, or over 1500 target pixels) are
+left out: the image shows flat wall there, not a ring.

@@ -22,6 +22,7 @@ Every `--every`-th control step (10 Hz), if the tip has moved, it saves the 64x6
                                     even if too dim to see in the image)
     px_<colour>                     pixels of each colour's bead in view (task 'colour')
     led_kelvin, murky               LED colour temperature and whether the medium was murky
+    wall_r, wall_g, wall_b          the episode's wall colour (for held-out-colour tests)
     roll_deg                        camera roll against gravity
     viscosity_mPa_s, fog_end_mm, led, noise_std   the episode's randomisation
 
@@ -44,7 +45,8 @@ from .search_env import ACTION_NAMES, COLOURS, SearchConfig, TipCameraSearchEnv
 LABELS = ['episode', 'step', 'sim_time', 'tube', 'red_outlet', 'at_decision', 'action', 'found',
           'bead_ahead_mm', 'bead_colour', 'target', 'px_target', 'px_decoy', 'px_other'] + \
          [f'px_{c}' for c in COLOURS] + \
-         ['roll_deg', 'viscosity_mPa_s', 'fog_end_mm', 'led', 'led_kelvin', 'murky', 'noise_std']
+         ['roll_deg', 'viscosity_mPa_s', 'fog_end_mm', 'led', 'led_kelvin', 'murky', 'noise_std',
+          'wall_r', 'wall_g', 'wall_b']
 
 
 class Collector:
@@ -83,6 +85,8 @@ class Collector:
                'viscosity_mPa_s': round(env.sim.fluid.p.viscosity * 1e3, 3),
                'fog_end_mm': round(v.fog_end * 1e3, 1), 'led': round(v.led_intensity, 3),
                'led_kelvin': round(v.extra.get('led_kelvin', 6500.0)), 'murky': int(v.extra.get('murky', False)),
+               'wall_r': round(float(v.wall_rgba[0]), 3), 'wall_g': round(float(v.wall_rgba[1]), 3),
+               'wall_b': round(float(v.wall_rgba[2]), 3),
                'target': env.target_kind or env.sc.target_colour,
                'noise_std': round(v.noise_std, 2)}
         row.update({f'px_{c}': n for c, n in px.items()})
@@ -117,12 +121,14 @@ def main():
     ap.add_argument('--image-size', type=int, default=64)
     ap.add_argument('--task', choices=('colour', 'lesion'), default='colour',
                     help="'lesion': wall-coloured bump / rough patch / narrowing targets plus red decoys")
+    ap.add_argument('--target', default=None, choices=('bump', 'rough', 'narrowing'),
+                    help='task lesion: always ask for this lesion (default: random each episode)')
     ap.add_argument('--murky', type=float, default=0.0, help='chance of a murky medium per episode')
     a = ap.parse_args()
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    sc = SearchConfig(image_size=a.image_size, task=a.task)
+    sc = SearchConfig(image_size=a.image_size, task=a.task, target_kind=a.target)
     sc.visual.murky_prob = a.murky
     env = TipCameraSearchEnv(sc)
     col = Collector(env, a.every, a.min_move_mm)

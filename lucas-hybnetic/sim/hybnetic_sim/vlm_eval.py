@@ -73,6 +73,11 @@ def label_frames(d, min_px):
     px = d['px_target'].astype(int)
     lab = np.where(px >= min_px, 1, np.where(px == 0, 0, -1))
     lab[~np.isin(d['target'].astype(str), list(TARGET_TEXT))] = -1
+    # A narrowing seen from inside or right at the band fills the view with flat wall and no ring
+    # shape: the segmentation calls it positive but nothing in the image says "narrowing".
+    t, ahead = d['target'].astype(str), d['bead_ahead_mm'].astype(float)
+    close = (t == 'narrowing') & (lab == 1) & ((px > 1500) | (ahead < 4.0))
+    lab[close] = -1
     hard = (lab == 0) & ((d['px_decoy'] > 0) | (d['px_other'] > 0))
     return lab, hard
 
