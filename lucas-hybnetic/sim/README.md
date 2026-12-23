@@ -490,23 +490,37 @@ and at an uneven speed.
 It weighs a few grams or less, the drives need up to a second to change the pull, and in that time
 it moves several centimetres. With the string held it stops.
 
-**Results** (24 seeds not used for tuning or training, `inspect_sweep --first-seed 200 --runs 24`, simulated doctor)
+**Losing a lesion again.** In the first 24 runs (seeds 200-223, clear pictures) 41 of 49 lesions were
+reported, and in 6 of the 8 misses the robot went to the right place but its second look showed nothing.
+Now, when a look is empty, the robot goes back to where it saw the lesion best, turns the nose a little
+each way, and tries closer and further. If the lesion was seen often and clearly on the way (4 frames,
+mean score 0.8) and still cannot be seen, the doctor gets the best picture from the way, with that said.
+Doubtful places get fewer looks, and no place more than about 35 s.
 
-| | |
-|---|---|
-| Reached the end | 23 of 24 (in the other, MuJoCo let the string go through the wall) |
-| Lesions found, confirmed and reported | 41 of 49, all 41 with the right name before the doctor answered |
-| By type | narrowing 16 of 16, rough patch 14 of 16, bump 11 of 17 |
-| Questions to the doctor about nothing | 3 of 47; none about the 20 red-stain decoys |
-| Reported twice | 3 |
-| Position error along the colon | median 2.9 mm, 90 % within 7.6 mm |
-| First noticed from / nearest view | median 55 mm / 20 mm |
-| Time per run | median 57 s simulated |
+**Fog** (`--medium clear | haze | fog | mix`). `fog` hides everything beyond 30-60 mm, `haze` beyond
+80-200 mm, in grey, brown or red. MuJoCo fog is linear with distance, and real whole blood is far more
+opaque. In training labels, a lesion that has lost 3/4 of its contrast counts as neither there nor absent.
 
-In 6 of the 8 misses the robot had noticed the place and gone to it, but the second look did not show
-the lesion, so it moved on without asking. The other two were passed without being noticed. The robot
-also made 74 detours (about 3 per run) to places where the second look showed nothing. Magnet shape
-and strength, friction and string thickness made no clear difference, but 24 runs is few for that.
+**Results** (seeds 300-319, new to both versions; the same colon, lesions and robot in each column pair)
+
+| 20 runs each, 45 lesions | Fog, before | Fog, now | Clear, before | Clear, now |
+|---|---|---|---|---|
+| Lesions found and reported | 32 | 41 | 37 | 39 |
+| Bumps, of 13 | 7 | 12 | 8 | 9 |
+| Rough patches, of 18 | 11 | 15 | 15 | 16 |
+| Narrowings, of 14 | 14 | 14 | 14 | 14 |
+| Questions about nothing | 10 | 1 | 3 | 1 |
+| Reported twice | 5 | 3 | 4 | 0 |
+| Runs lost to a simulation fault | 2 | 1 | 1 | 0 |
+| Median time per run, s | 75 | 49 | 65 | 53 |
+
+"Before" is the first spotter without the extra looks. Counting only runs where neither version had a
+simulation fault: fog 32 to 37 of 39 (17 runs), clear 37 to 37 of 43 (19 runs). So the gain in fog is
+clear, and in clear fluid there is none beyond fewer needless questions and shorter runs. The two changes
+were not tested separately. The extra looks settled 9 of the 41 finds in fog and 5 of the 39 in clear fluid.
+What is still missed is mostly bumps and rough patches seen in only one to three frames.
+
+    python -m hybnetic_sim.inspect_sweep --first-seed 300 --runs 20 --medium fog      # add --no-return for the old looks
 
 **Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
 cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
@@ -519,6 +533,5 @@ hand, LED, wall colour and camera noise.
   camera ray meets the known wall. Driving in a colon of unknown shape is the next step.
 - The driver is hand-written (`InspectSteering`). The trained policy ppo8 is not used: it learned the
   branching tube with another magnet.
-- **Clear pictures.** The fluid acts on the motion (drag, piston effect, buoyancy) but the camera sees
-  through it as if it were clear: the fog settings in `tip_camera.py` never reached the renderer.
+- **Mild fog only.** See above. The fluid in the pictures and the fluid that slows the tip are set separately.
 - Lesions are painted shapes without contact. Walls are rigid.
