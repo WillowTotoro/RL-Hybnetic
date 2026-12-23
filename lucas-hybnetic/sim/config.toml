@@ -77,6 +77,8 @@ kp = 200.0
 
 [magnets]
 max_speed_deg = 220.0        # drive speed cap; the real limit is the inverse-solver command rate
+motors = "flat"              # flat: the cap above. real: control loop of the Hybnetic computer (hybnetic_sim/motors.py)
+motor_scale = 1.0            # with "real": all motor speeds and ramps times this
 latency = 0.0                # s from a magnet command to the drives starting on it
 initial_deg = [0.0, 0.0, 0.0, 0.0]
 

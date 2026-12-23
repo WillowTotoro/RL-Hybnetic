@@ -49,6 +49,8 @@ class World:
     moment_scale: float = 1.0
     magnet_speed_deg: float = 220.0
     latency: float = 0.0
+    motors: str = 'flat'                 # 'real': the control loop of the Hybnetic computer (motors.py)
+    motor_scale: float = 1.0             # with 'real': all motor speeds and ramps times this
 
     @staticmethod
     def tip_for(magnet_mm, wall=1.0, camera=6.0):
@@ -70,6 +72,8 @@ class World:
                      viscosity=log(1.3e-3, 12e-3), density=float(rng.uniform(1000, 1130)),
                      piston=float(rng.uniform(0, 1)), moment_scale=float(rng.uniform(0.85, 1.15)),
                      magnet_speed_deg=float(rng.uniform(60, 220)), latency=float(rng.uniform(0, 0.12)))
+        if fixed.get('motors') == 'real':                  # own stream, so a seed gives the same run either way
+            world['motor_scale'] = float(rng.spawn(1)[0].uniform(0.8, 1.2))
         return World(**{**world, **fixed})
 
 
@@ -124,18 +128,32 @@ class InspectSteering(ColonSteering):
     STUCK_S = 2.5
     BACK_PULL = 0.010            # N, easing back before a retry
 
+    # With the real motors (motors.py): how far ahead of the magnets the command may be, and how much
+    # further than needed it is, because their loop is slow near its target.
+    LEAD = math.radians(45.0)
+    PUSH = 2.0
+    # While a magnet is still this far from where the steering wants it, do not pull harder or call the
+    # tip stuck, for at most WAIT_S at a time. Only with the real motors.
+    CATCH_UP = math.radians(20.0)
+    WAIT_S = 4.0
+    SLOW = dict(STUCK_S=4.0, BACK_S=1.0, TRY_S=3.0, KI=0.8)    # with the real motors, instead of the values above and in ColonSteering
+
     HAND_FORCE = 0.10            # N, the most the hand brakes or pulls
     HOLD_BIAS = 0.006            # N, pull that keeps the body straight
 
     def __init__(self, sim, hand=None, **kw):
         super().__init__(sim, **kw)
         self.hand = hand
+        if sim.motors:
+            for name, value in self.SLOW.items():
+                setattr(self, name, value)
         # What the four magnets can really pull with this tip magnet, and what a miss costs.
         self.MAX_PULL = min(self.MAX_PULL, 0.18 * abs(sim.moment))
         self.BACK_PULL = min(self.BACK_PULL, 0.4 * self.MAX_PULL)
         self.HOLD_BIAS = min(self.HOLD_BIAS, 0.5 * self.MAX_PULL)
         self.force_unit = min(0.006, 0.4 * self.MAX_PULL)
         self.cue = 'hold'
+        self.waited, self.settled_at = 0.0, -math.inf       # time spent waiting for the magnets, and its end
 
     def reset(self):
         super().reset()
@@ -158,6 +176,7 @@ class InspectSteering(ColonSteering):
             self.sim.insertion_target = self.sim.insertion
         self.ref_sign = 0
         self.family, self.search = None, np.random.default_rng(0)
+        self.waited, self.settled_at = 0.0, -math.inf
         self.command = dict(heading=np.zeros(3), pull=0.0)
 
     def drive(self, speed, goal=None, aim=None, dt=0.05, tol=0.0025):
@@ -174,10 +193,15 @@ class InspectSteering(ColonSteering):
             self.ref_sign, self.history, self.stuck_at, self.level = sign, [], None, 0.0
         self.history = [h for h in self.history if h[0] >= t - self.STUCK_S] + [(t, s)]
         t0, s0 = self.history[0]
+        waiting = self._waiting(dt)
+        if waiting:
+            self.settled_at = t
+            if self.stuck_at is not None:
+                self.stuck_at += dt
         if self.head == 'follow':
             sim.set_head_target(self.head_for(p, d))
         pitch, yaw, backing = self.pitch, 0.0, False
-        if sign and self.stuck_at is None and t - t0 > 0.95 * self.STUCK_S and sign * (s - s0) < 0.003:
+        if sign and self.stuck_at is None and t - max(t0, self.settled_at) > 0.95 * self.STUCK_S and sign * (s - s0) < 0.003:
             self.stuck_at, self.stuck_s = t, s
         if self.stuck_at is not None:
             k, phase = divmod(t - self.stuck_at, self.BACK_S + self.TRY_S)
@@ -188,7 +212,8 @@ class InspectSteering(ColonSteering):
         self.retrying = self.stuck_at is not None
         old = next(h for h in self.history if h[0] >= t - 0.11)
         v = (s - old[1]) / max(t - old[0], dt)
-        self.level = float(np.clip(self.level + self.KI * (ref - v) * dt, min(sign, 0) * self.MAX_PULL,
+        gain = self.KI if not (waiting and sign * (ref - v) > 0) else 0.0      # it may always ease off
+        self.level = float(np.clip(self.level + gain * (ref - v) * dt, min(sign, 0) * self.MAX_PULL,
                                    max(sign, 0) * self.MAX_PULL))
         pull = float(np.clip(self.level + self.KV * (ref - v), -self.MAX_PULL, self.MAX_PULL))
         if self.retrying:
@@ -214,6 +239,15 @@ class InspectSteering(ColonSteering):
         sim.set_magnet_targets(self._angles(p, h, d, pull))
         self.command = dict(heading=h, pull=pull)
         return s
+
+    def _waiting(self, dt):
+        """Are the magnets still on their way to the last command? Never with the flat drives."""
+        sim = self.sim
+        if not sim.motors or self.family is None or np.abs(self.family - sim.magnet_angles).max() < self.CATCH_UP:
+            self.waited = 0.0
+            return False
+        self.waited += dt
+        return self.waited < self.WAIT_S
 
     def _angles(self, p, h, d, pull):
         """Magnet angles for this step, judged also by what the tip feels on the way there.
@@ -247,13 +281,15 @@ class InspectSteering(ColonSteering):
         frac = np.linspace(0.0, 1.0, 9)[1:]
         path = cur + frac[None, :, None] * ways[:, None, :]
         cost = self._score(ph, dph, path.reshape(-1, 4), h, d, pull).reshape(len(ways), -1)
-        seconds = np.abs(ways).max(1) / sim.max_mag_speed
+        speed, reach, push = sim.max_mag_speed, sim.max_mag_speed * (0.15 + sim.command_latency), 1.0
+        if sim.motors:
+            speed, reach, push = sim.motors.cruise(self.LEAD), self.LEAD, self.PUSH
+        seconds = np.abs(ways).max(1) / speed
         total = cost[:, -1] + np.minimum(seconds, 1.0) * cost.mean(1) * 2.0 + 0.2 * seconds
         k = int(total.argmin())
         self.family = cur + ways[k]
         # Look 0.15 s ahead, so the drives keep moving but stay in step with each other.
-        reach = sim.max_mag_speed * (0.15 + sim.command_latency)
-        return cur + ways[k] * min(1.0, reach / max(np.abs(ways[k]).max(), 1e-9))
+        return cur + ways[k] * min(push, reach / max(np.abs(ways[k]).max(), 1e-9))
 
     def _score(self, ph, dph, angles, h, d, pull):
         """How wrong field and pull are at each row of angles: 1 = one force unit (6 mN or less) or 35 deg off."""
@@ -290,7 +326,8 @@ class ColonScene:
         cfg['tip']['magnet_density'] *= solid
         cfg['fluid'].update(viscosity=world.viscosity, density=world.density, piston=world.piston)
         cfg['feeder']['max_speed'] = 0.03
-        cfg['magnets'].update(latency=world.latency, max_speed_deg=world.magnet_speed_deg)
+        cfg['magnets'].update(latency=world.latency, max_speed_deg=world.magnet_speed_deg,
+                              motors=world.motors, motor_scale=world.motor_scale)
         if shape is not None:                              # another tube than Willow's phantom
             use_shape(cfg, shape)
         self.sim = YTubeSim(cfg, grid=grid)

@@ -12,6 +12,7 @@ import numpy as np
 
 from .field_grid import PhasorFieldGrid
 from .fluid import cross
+from .motors import HoldMotors, MotorPrefs
 from .scene import MAGNET_POSITIONS, TIP_BODY, build_model
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / 'config.toml'
@@ -56,6 +57,10 @@ class YTubeSim:
         # Delay between a magnet command and the drives starting on it (inverse solver + bus).
         self.command_latency = float(self.cfg['magnets'].get('latency', 0.0))
         self._pending = deque()
+        # 'flat': turn at up to max_speed_deg. 'real': the control loop of the Hybnetic computer (motors.py).
+        self.motors = None
+        if self.cfg['magnets'].get('motors', 'flat') == 'real':
+            self.motors = HoldMotors(MotorPrefs(scale=float(self.cfg['magnets'].get('motor_scale', 1.0))))
         # REGO head position over the bench (X, Z), m. The arm can carry the head along a long
         # phantom; the field map moves with it.
         self.head = np.zeros(2)
@@ -77,6 +82,8 @@ class YTubeSim:
         self.magnet_angles = np.radians(init) if magnet_angles is None else np.array(magnet_angles, float)
         self.magnet_targets = self.magnet_angles.copy()
         self._pending.clear()
+        if self.motors:
+            self.motors.reset()
         self.head = self.head_target.copy()
         self._place_head()
         ins = self.cfg['feeder']['start_insertion'] if insertion is None else insertion
@@ -123,8 +130,11 @@ class YTubeSim:
         for _ in range(n):
             while self._pending and self._pending[0][0] <= self.data.time:
                 self.magnet_targets = self._pending.popleft()[1]
-            err = (self.magnet_targets - self.magnet_angles + math.pi) % (2 * math.pi) - math.pi
-            self.magnet_angles += np.clip(err, -self.max_mag_speed * dt, self.max_mag_speed * dt)
+            if self.motors:
+                self.magnet_angles = self.motors.turn(self.magnet_targets, self.magnet_angles, dt)
+            else:
+                err = (self.magnet_targets - self.magnet_angles + math.pi) % (2 * math.pi) - math.pi
+                self.magnet_angles += np.clip(err, -self.max_mag_speed * dt, self.max_mag_speed * dt)
             move = self.head_target - self.head
             dist = np.linalg.norm(move)
             if dist > 1e-9:

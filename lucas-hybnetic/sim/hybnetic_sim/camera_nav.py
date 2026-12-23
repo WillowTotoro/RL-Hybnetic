@@ -102,6 +102,7 @@ class CameraSteering(InspectSteering):
 def restart(steer):
     """Forget the speed history, so a driver can take over in the middle of a run."""
     steer.history, steer.level, steer.stuck_at, steer.ref_sign, steer.family = [], 0.0, None, 0, None
+    steer.waited, steer.settled_at = 0.0, -math.inf
     steer._pose()                                         # a CameraSteering notes where it starts
 
 
@@ -282,7 +283,7 @@ def fluid_view(rng, fluid='clear', sight=None):
 
 
 def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None,
-            seconds=150.0, video=None, nav=None, finder='cues'):
+            seconds=150.0, video=None, nav=None, finder='cues', motors='flat'):
     """One pass. Everything except `driver` is the same for the same seed.
 
     fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
@@ -290,7 +291,7 @@ def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=
     winding: a harder one, with only sharp bends to and fro.
     finder: 'net' (opening_net, trained) or 'cues' (opening, hand-written)."""
     rng = np.random.default_rng(seed)
-    world = World.sample(rng) if vary else World()
+    world = World.sample(rng, motors=motors) if vary else World(motors=motors)
     view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
     shape = random_shape(seed, winding=winding) if unseen or winding else None
     if driver == 'map':
@@ -367,13 +368,14 @@ def main():
     ap.add_argument('--finder', choices=('net', 'cues'), default='cues', help='how it finds the way ahead in a picture')
     ap.add_argument('--fluid', choices=FLUIDS, default='clear')
     ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
+    ap.add_argument('--motors', default='flat', choices=('flat', 'real'), help='real: as slow as the Hybnetic motor settings')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
     ap.add_argument('--seconds', type=float, default=150.0)
     ap.add_argument('--video')
     ap.add_argument('--out', help='write the rows and the summary here (json)')
     a = ap.parse_args()
     kw = dict(driver=a.driver, vary=not a.nominal, sight=a.sight and a.sight / 1e3, fluid=a.fluid, unseen=a.unseen,
-              winding=a.winding, finder=a.finder, seconds=a.seconds)
+              winding=a.winding, finder=a.finder, seconds=a.seconds, motors=a.motors)
     if a.runs == 1:
         print(json.dumps(run_one(a.seed, video=a.video, **kw), indent=1))
         return
