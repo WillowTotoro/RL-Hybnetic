@@ -397,7 +397,46 @@ the phase, the detection and the instruction. That is the data a learned policy 
 | `colon_scene.py` | The colon as a scene: physics, steering, the hand on the string, what varies between runs. |
 | `colon_lesions.py` | Bumps, rough patches, narrowings and red-stain decoys; pixel to wall position. |
 | `spotter.py` | Small network that finds lesions and says where in the image they are. Makes its own training frames. |
+| `doctor_screen.py`, `.html` | The doctor's web page for all of this, see below. |
 | `doctor.py` | Understands the doctor's reply (yes, no, "that's a rough patch", closer, further, stop). Asks again if unclear. |
+
+### The doctor's screen (2026-12-23)
+
+    MUJOCO_GL=egl python -m hybnetic_sim.doctor_screen          # then open http://localhost:8765
+    python -m hybnetic_sim.doctor_screen --medium fog --seed 7
+    python -m pytest -q test/test_doctor_screen.py               # no simulator needed
+
+A web page to run the loop above with a real doctor. It needs no extra package and works offline.
+
+- **Task** in words. Before the start the page says what the robot understood from it.
+- **Tracking video** from above, with the tip, its path, the tip camera's field of view and the findings.
+  Lesions are left out of this picture, because in a closed colon nobody would see them from there.
+- **Tip camera** with the detected lesions circled and named.
+- **Magnet angles**: the four magnets now, and a black mark where the command wants them. 0 deg has north
+  towards +X (up in the tracking video); positive is clockwise seen from the +Z end. This is the sim's
+  convention, whose sign and zero are not yet checked on the real drives.
+- **Questions** from the robot, with the picture it asks about. Answer with a button or in words.
+- **Pause** and **Stop**. The robot also waits if the page has been closed for 5 s.
+- **Connect to Hybnetic**: a placeholder. It shows "not connected" and sends nothing, because the link to the
+  computer with the motor drivers does not exist yet. The real link takes the place of `NoLink` in
+  `doctor_screen.py`. The loop on this page drives only the simulation, connected or not.
+
+`--host 0.0.0.0` lets a tablet on the same network open it. There is no login, so anyone on that network
+can then command the robot. Reports go to `runs/doctor/`, one folder per task.
+
+**For the bench**, replace `SimRobot` in `doctor_screen.py` with a class that has `spotter`, `simulated = False`
+and these methods; the page and `Session` stay as they are:
+
+| Method | Gives |
+|---|---|
+| `open()` | A scene for `inspect_loop` (the "scene interface" in `colon_scene.py`), with real camera and drives |
+| `view()` | `top` picture (RGB), `tip` and `fov` as 0..1 positions in it, `tip_mm`, `magnets` and `magnet_targets` in deg, `depth_mm`, `length_mm`, `cue` |
+| `mark(place)` | Where a finding is in the top picture, 0..1 |
+| `close()` | Leaves the hardware safe |
+
+While paused, stopped or waiting for an answer the loop makes no calls, so the simulation just stands still.
+A real robot does not: the bench class must keep holding the tip during that time. The Stop button is
+software and does not replace an emergency stop.
 
 **The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
 camera. The string cannot be pushed. The four magnets pull the tip in, and a person lets the string
