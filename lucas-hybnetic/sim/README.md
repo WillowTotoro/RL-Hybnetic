@@ -417,11 +417,9 @@ A web page to run the loop above with a real doctor. It needs no extra package a
   convention, whose sign and zero are not yet checked on the real drives.
 - **Questions** from the robot, with the picture it asks about. Answer with a button or in words.
 - **Pause** and **Stop**. The robot also waits if the page has been closed for 5 s.
-- **Connect to Hybnetic**: a placeholder. It shows "not connected" and sends nothing, because the link to the
-  computer with the motor drivers does not exist yet. The real link takes the place of `NoLink` in
-  `doctor_screen.py`, whose docstring lists what it must do. Connecting only shows the measured angles; the
-  robot may turn the magnets only after a second press, "Let the robot steer", and Stop ends that. The loop on
-  this page drives only the simulation, connected or not.
+- **Connect to Hybnetic**: without `--hybnetic` a placeholder that sends nothing. With it, the link below.
+  Connecting only shows the measured angles; the robot may turn the magnets only after a second press, "Let the
+  robot steer", and Stop ends that. The loop on this page drives only the simulation, connected or not.
 
 `--host 0.0.0.0` lets a tablet on the same network open it. There is no login, so anyone on that network
 can then command the robot. Reports go to `runs/doctor/`, one folder per task.
@@ -439,6 +437,32 @@ and these methods; the page and `Session` stay as they are:
 While paused, stopped or waiting for an answer the loop makes no calls, so the simulation just stands still.
 A real robot does not: the bench class must keep holding the tip during that time. The Stop button is
 software and does not replace an emergency stop.
+
+### The link to the Hybnetic computer (2026-12-23)
+
+    source /opt/ros/jazzy/setup.bash                             # the same ROS 2 version as the other computer
+    python -m hybnetic_sim.doctor_screen --hybnetic
+    python -m hybnetic_sim.hybnetic_link --seconds 600           # motors-off test of the network
+    PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q test/test_hybnetic_link.py
+
+`hybnetic_link.py` sends four magnet angles to the motor program that already runs on the other computer.
+Nothing is added there. **It has not been used with the real drives.**
+
+- Only angles, at most 10 deg ahead of the measured ones, 20 times a second. The motor program has no check
+  for lost commands, but an angle command ends by itself.
+- "Let the robot steer" is refused while the other computer's controller is on or somebody else moves a magnet.
+  Control ends for good on Stop, a lost link (0.5 s), a command from the lab panel, or drives that do not follow.
+- **The lab panel's HALT does not hold**: the next angle undoes it. Its Emergency Stop does.
+- The angles are the drives' own. Whether their sign and zero match the simulator is not yet checked, so
+  nothing in the loop calls `send()` yet.
+
+For the motors-off test, switch the drive power off and start the other computer with
+`ros2 launch hybnetic_bringup bringup.launch.py hardware:=false control_panel:=false`. The simulated magnets
+turn there, and every round trip is timed. The test refuses to run if the real motor program is on.
+
+The tests over ROS 2 need `python-can` and run the repository's real `el6_canopen_node` on pretend drives
+(`test/pretend_hybnetic.py`). There, going silent at full speed let a magnet go on for 12 deg, and Stop for
+less than 1 deg. The pretend drives only ramp their speed, so measure both on the real ones.
 
 **The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
 camera. The string cannot be pushed. The four magnets pull the tip in, and a person lets the string
