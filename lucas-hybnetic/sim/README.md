@@ -482,20 +482,36 @@ Final test, shapes, fluids and robots not used before (random: seeds 860-869, wi
 The remaining runs hit the 240 s limit. Driving alone in bloody fluid (25 mm sight, 20 random shapes, seeds 920-939):
 20 of 20 reached the end.
 
-**The broken-off runs** are reported as "the cable went through the wall", but the tip had left the entry first. After a
-pull back, the simulated hand did not stop the string from coasting out. A hand would, so it now has a grip
-(`InspectSteering.GRIP`; damping only, it cannot push). With the grip, four of those five
-runs were repeated and none broke off (8 of 9 lesions). On new winding shapes (seeds 880-889) it is not enough:
+**The broken-off runs** are reported as "the cable went through the wall", but the tip had left the entry first. It got
+caught at a sharp bend 4 to 6 cm in, the magnets pulled it back at full strength to try again, it came loose suddenly, and
+the magnets could not turn in time to stop it. Two changes in `InspectSteering`: the hand stops a string that runs out by
+itself (`GRIP`), and with a hand on the string the magnets never pull backwards; the hand does that. New winding shapes:
 
-| Winding, with grip | Clear (9 runs finished) | Milky (10 runs) |
-|---|---|---|
-| Reached the end | 5 | 8 |
-| Broke off | 4 | 2 |
-| Lesions reported | 11 of 21 | 16 of 21 |
+| Winding shapes | Clear: reached the end | Clear: lesions | Milky: reached the end | Milky: lesions |
+|---|---|---|---|---|
+| Before (seeds 870-879) | 7 of 10 | 17 of 21 | 4 of 10 | 7 of 20 |
+| Grip only (880-889; clear: 9 runs) | 5 of 9 | 11 of 21 | 8 of 10 | 16 of 21 |
+| Grip, and the hand pulls back (890-899) | 9 of 10 | 21 of 24 | 10 of 10 | 18 of 21 |
 
-In at least four of the six runs that broke off, the tip was caught at a sharp bend 4 to 6 cm in, the magnets pulled it back to try
-again, it came loose and slid out of the entry; the slow magnets cannot catch it in time. That is a fault of the
-hand-written steering, not of the camera. Not fixed, and not compared with the known-tube driver on these shapes.
+The rows have different shapes. Of the six runs of the second row that broke off, five no longer do when replayed. In the sixth, with
+a very weak magnet, the tip turned round in the tube. The one new broken-off run was at a lesion 2 cm behind the entry.
+
+**Real motor speed** (`--motors real`, on the branch of PR 12, merged for the test only): driving alone 24 of 24 random colons, clear (seeds
+1400-1407 and 1420-1435), with and without the hand change. Seeds 1400-1407 were 5 of 8 with the colour cues. The
+whole loop in milky fluid, random shapes, seeds 890-899: 10 of 10 reached the end, 18 of 20 lesions.
+
+**Tracking errors** (`--track-error MM DEG`, `tracking.py`): the robot gets the position and direction of its tip 20 times a second,
+50 ms late, smoothed, and wrong by this much (root mean square). Half of the variance drifts over 5 s. The size to compare with is 1.8 mm and 3.5 deg,
+published for ultrasound tracking of a capsule in a pig stomach. Milky fluid; the same colons in each row:
+
+| Error of position, direction | Driving, 12 winding shapes (seeds 940-951) | Loop, 10 random shapes (900-909): reached the end | Lesions |
+|---|---|---|---|
+| None (delay and smoothing only) | 12 of 12 | 9 | 19 of 23 |
+| 2 mm, 4 deg | 12 of 12 | 8 | 18 of 23 |
+| 4 mm, 8 deg | 12 of 12 | 9 | 19 of 23 |
+
+No loss shows at these sizes, but ten colons can only show a large one. The runs that did not reach the end hit the 240 s limit, except
+one at 4 mm that broke off. Not tested: tracking that drops out or jumps, errors together with real motor speed, larger errors.
 
 **Main weakness**: normal folds close to the lens are taken for narrowings, which causes most needless questions.
 The open far end of the simulated tube is sometimes asked about too. Tip position, direction and roll still come from the
