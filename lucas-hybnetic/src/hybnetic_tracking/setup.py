@@ -29,6 +29,8 @@ setup(
             'camera_tracker = hybnetic_tracking.camera_tracker_node:main',
             # FLIR colour tracker: HSV red segmentation on Blackfly S
             'flir_tracker = hybnetic_tracking.flir_tracker_node:main',
+            # Bare magnet in an open half of the colon phantom, from a photo or video (no ROS2)
+            'open_channel = hybnetic_tracking.open_channel:main',
         ],
     },
 )
