@@ -405,7 +405,7 @@ Finder alone, 600 random tip poses: 3.7 deg median (10.7 deg at the 90th percent
 of the tube 25 mm ahead; 5.2 and 14.9 deg in cloudy fluid.
 
 `CameraColonScene` can replace `ColonScene` in `inspect_loop.Inspector`. Only `explore` is by camera:
-`approach` and `locate` still place lesions with the known tube.
+`approach` and `locate` still place lesions with the known tube; `UnknownColonScene` (below) does without it.
 
 Limits: one colon shape here (random shapes: next section); rigid, clean walls; lesions do not block the tip; no blood on the lens, bubbles,
 debris or collapsed tube. The robot cannot tell that it has reached the end. When the nose touches a wall
@@ -451,7 +451,7 @@ colour, so the opening does not stand out. That is a likely cause, not a proven 
 failure rate of up to 14% (95%, one-sided).
 
 Limits, on top of those above: flat shapes in guessed ranges, fog of one even colour (no clots, flow or lens smears),
-tip position, direction and roll from the simulator. The full inspection loop does not use this driver yet.
+tip position, direction and roll from the simulator.
 
 `_settle` in `colon_scene.py`: in a new shape the magnet field is ramped up over 0.6 s while the string is held.
 Switching it on at once threw the tip out of the entry in some shapes.

@@ -3,7 +3,7 @@
     MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --seed 3 --video runs/nav.mp4
     MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --driver camera     # or map, blind
 
-Each look: find the opening ahead (opening.py, or the trained opening_net.py), turn its image position into a direction, and let
+Each look: find the opening ahead (the trained opening_net.py, or opening.py), turn its image position into a direction, and let
 the magnets pull that way. When a wall or fold hides the opening: pull the string back a little and
 look; if that is not enough, look around with the nose; then go further back. After `max_tries` it
 stops and asks a person.
@@ -282,7 +282,7 @@ def fluid_view(rng, fluid='clear', sight=None):
 
 
 def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None,
-            seconds=150.0, video=None, nav=None, finder='cues'):
+            seconds=150.0, video=None, nav=None, finder='net'):
     """One pass. Everything except `driver` is the same for the same seed.
 
     fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
@@ -364,7 +364,7 @@ def main():
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--unseen', action='store_true', help='a random colon shape for each seed, not the phantom')
     ap.add_argument('--winding', action='store_true', help='a random shape with only sharp bends to and fro')
-    ap.add_argument('--finder', choices=('net', 'cues'), default='cues', help='how it finds the way ahead in a picture')
+    ap.add_argument('--finder', choices=('net', 'cues'), default='net', help='how it finds the way ahead in a picture')
     ap.add_argument('--fluid', choices=FLUIDS, default='clear')
     ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')

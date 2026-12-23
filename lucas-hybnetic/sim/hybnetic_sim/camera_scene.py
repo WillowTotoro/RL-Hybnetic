@@ -24,6 +24,7 @@ import numpy as np
 from .camera_nav import CameraColonScene
 from .colon_demo import UP
 from .colon_scene import Place
+from .opening_net import LearnedFinder
 
 BORE = 0.012                      # m, assumed radius of a colon; the test shapes have 0.011-0.014
 FARTHEST = 0.080                  # m, a lesion is never placed further away than this
@@ -86,8 +87,8 @@ def nearest_point(rays):
 
 class UnknownColonScene(CameraColonScene):
 
-    def __init__(self, world, rng, **kw):
-        super().__init__(world, rng, **kw)
+    def __init__(self, world, rng, finder=None, **kw):
+        super().__init__(world, rng, finder=finder or LearnedFinder(), **kw)
         self.steer = self.by_camera
         self.by_map = None                                 # the known tube is not available
         self.entry_depth, self.zero = self.start, self.steer.s      # the hand put the tip in this far
