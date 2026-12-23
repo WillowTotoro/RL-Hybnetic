@@ -269,3 +269,33 @@ dimensions are padded to even dimensions for H.264. This protects the camera
 callback from pipe backpressure, but encoder CPU load can still affect system
 performance. Frame drops are reported on completion; overall-duration correction
 is not per-frame timing preservation.
+
+# Magnet in an open colon channel
+
+`hybnetic_tracking/open_channel.py` tracks a bare magnet from above in one open half of the silicone
+colon and gives its position in the simulator's frame (`hybnetic_sim.colon`, one piece): X and Z in the
+plane of the cast, Y up from its flat face, in mm. No ROS needed. It has been tried on one phone photo
+and on drawn pictures, not yet on a bench video, and it is not yet connected to a camera node.
+
+```bash
+python -m hybnetic_tracking.open_channel photo.jpg --holes 'd:1355,892 e:1332,1476 f:912,1981' \
+    --save-camera cam.json --out marked.png
+python -m hybnetic_tracking.open_channel video.mp4 --camera cam.json --csv track.csv --out marked.mp4
+```
+
+**Holes.** Click the rim centre of at least two of the six 4 mm pin holes, better all six. Names and (X, Z) in mm
+with the gutter half (smooth floor, folds up both sides; `half1_up = false`, the sim's default) channel up:
+a (-6.5, -86.1), b (48.6, -79.8), c (47.9, -24.0), d (-7.3, -18.3), e (-11.8, 37.0), f (-50.2, 76.9).
+Use `--half ridged` for the other half, where X changes sign. The outline of the cast does the rest of the fit,
+so check the red and blue lines in the marked picture before using the numbers.
+
+**Focal length.** Give `--focal` in pixels if you know it. Without it the fit estimates it, assuming an
+uncropped picture. Camera and cast must not move after the fit; repeat it if they do.
+
+**Height is assumed, not measured.** The magnet is taken to lie on the bore wall. If it rides up on a 4 mm
+fold, X and Z shift by `lift_shift_mm`; tilt up or down is not seen at all.
+
+**Nose.** The arrow points away from the string, using the small crimp behind the magnet. If the crimp is
+hidden `directed` is false and the sign follows the previous frame.
+
+When the magnet is not seen the tracker returns nothing; it never holds or extrapolates a position.
