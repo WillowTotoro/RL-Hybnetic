@@ -144,8 +144,8 @@ class Inspector:
             u, v, q, seconds = self.checker.where(self.scene.see(), kind)
             for _ in range(int(round(seconds * self.cfg.look_hz))):      # its time, standing still
                 self.scene.pause(at, self.dt)
-            if q >= self.cfg.spot_score:
-                out.append(Detection(kind, min(s, q), u, v, 0.05))
+            if q >= getattr(self.checker, 'screen_score', self.cfg.spot_score):
+                out.append(Detection(kind, max(min(s, q), self.cfg.spot_score), u, v, 0.05))
         return out
 
     @property

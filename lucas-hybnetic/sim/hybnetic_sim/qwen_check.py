@@ -123,13 +123,14 @@ def main():
     ap.add_argument('--media', nargs='+', default=['clear', 'fog'])
     ap.add_argument('--adapter', help='LoRA folder; none = Qwen as it comes')
     ap.add_argument('--mode', default='both', choices=('name', 'correct', 'both'))
-    ap.add_argument('--checkers', nargs='+', default=['spotter', 'qwen'])
+    ap.add_argument('--checkers', nargs='*', default=['spotter', 'qwen'])
     ap.add_argument('--new', nargs='*', default=['bleeding', 'mass'], help='new-finding runs (Qwen only)')
+    ap.add_argument('--screen-score', type=float, default=0.5, help='P(yes) that makes the screen stop and point')
     ap.add_argument('--out', default='runs/qwen_second_look')
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    qwen = QwenChecker(adapter=a.adapter, mode=a.mode) if 'qwen' in a.checkers or a.new else None
+    qwen = QwenChecker(adapter=a.adapter, mode=a.mode, screen_score=a.screen_score) if 'qwen' in a.checkers or a.new else None
     jobs = [(c, m, None) for m in a.media for c in a.checkers] + [('qwen', m, n) for m in a.media for n in a.new]
     rows = json.loads((out / 'runs.json').read_text()) if (out / 'runs.json').exists() else []
     done = {(r['checker'], r['medium'], r['new'], r['seed']) for r in rows}
