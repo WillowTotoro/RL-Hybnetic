@@ -37,6 +37,7 @@ def test_instruction_picks_lesion_kinds():
     assert parse_instruction('only look for polyps please') == ('bump',)
     assert parse_instruction('look for strictures and ulcers, not bumps') == ('rough', 'narrowing')
     assert parse_instruction('') == ('bump', 'rough', 'narrowing')
+    assert parse_instruction('look for bleeding or a tumour') == ('bleeding', 'mass')
 
 
 class ToyScene:
@@ -60,7 +61,11 @@ class ToyScene:
     def seen_before(self, a, b): return self.same_place(a, b)
     def inspectable(self, place): return True
     def ahead(self, place): return place.s - self.s
-    def truth_at(self, det): return int(det.v)
+    def truth_at(self, det, slack=10):
+        if det.kind:
+            return int(det.v)
+        near = [i for i, o in enumerate(self.lesions.items) if 0 < o['s'] - self.s < 0.04]   # whole view
+        return near[0] if near else None
 
     def approach(self, place, standoff, dt):
         self.time += dt
@@ -203,6 +208,23 @@ def test_looks_again_at_a_dismissed_place_only_when_it_is_seen_clearly():
         assert doc.asked == asked
 
 
+def test_does_not_ask_again_when_the_look_ends_on_a_settled_lesion():
+    class Drifting(ToyScene):                    # after the first question, the lesion first seems 40 mm further on
+        def locate(self, det):
+            p = super().locate(det)
+            if ins.findings and ins.phase in ('explore', 'glance'):
+                p.s += 0.04
+            return p
+
+        def same_place(self, a, b): return abs(a.s - b.s) < 0.05
+
+        def seen_before(self, a, b): return abs(a.s - b.s) < 0.01
+    scene, doc = Drifting([('bump', 0.10)]), Script('yes', 'yes', 'yes')
+    ins = Inspector(scene, scene, doc, InspectConfig())
+    ins.run()
+    assert ins.outcome == 'reached the end' and doc.asked == ['bump']
+
+
 def test_turns_the_nose_when_going_back_is_not_enough():
     seen = lambda sc: (sc.turn and sc.turn[1] > 0) or (0.018 < 0.10 - sc.s < 0.040 and sc.time < 9.0)     # noqa: E731
     f, _ = _seen_only(seen)
@@ -252,3 +274,53 @@ def test_cells_and_decoding_agree_on_kind_and_place():
     p = np.eye(5)[y[0]].transpose(2, 0, 1)
     d, = decode(p)
     assert d.kind == 'rough' and d.u == pytest.approx(0.25, abs=0.04) and d.v == pytest.approx(0.69, abs=0.04)
+
+
+class KnownOnly:
+    """The spotter: it never learned the held-out findings."""
+
+    def __init__(self, scene): self.scene = scene
+
+    def detect(self, image, threshold):
+        return [d for d in self.scene.detect(image, threshold) if d.kind in ('bump', 'rough', 'narrowing', 'decoy')]
+
+
+def _checked(items, instruction, replies, **fake):
+    from hybnetic_sim.qwen_check import FakeChecker
+
+    class ToyChecker(FakeChecker):
+        def screen(self, image, kinds):
+            self.calls += 1
+            return [(d.kind, self.score) for d in scene.detect(image, 0.5) if d.kind in kinds and d.kind in self.screen_hits]
+
+        def where(self, image, kind):              # points where the toy scene's lesion really is
+            d = next(d for d in scene.detect(image, 0.5) if d.kind == kind)
+            return d.u, d.v, self.score, 0.0
+
+    scene = ToyScene(items)
+    checker = ToyChecker(**fake)
+    ins = Inspector(scene, KnownOnly(scene), Script(*replies), InspectConfig(), instruction, checker=checker)
+    ins.run()
+    return ins, checker
+
+
+def test_checker_decides_the_second_look_and_its_time_counts():
+    yes, c = _checked([('bump', 0.08)], '', ['Yes.'], score=0.9, kind='bump', seconds=0.0)
+    assert [(f.status, f.robot_kind) for f in yes.findings] == [('confirmed', 'bump')] and c.calls
+    slow, _ = _checked([('bump', 0.08)], '', ['Yes.'], score=0.9, kind='bump', seconds=2.0)
+    assert slow.scene.time >= yes.scene.time + 1.9          # its thinking time is spent holding still
+    # Checker says no: the loop falls back as it does for the spotter (here, asking from memory).
+    no, _ = _checked([('bump', 0.08)], '', ['No, just a fold.'] * 3, score=0.1)
+    assert no.findings and not any(f.status == 'confirmed' for f in no.findings)
+    assert all(f.how != '15 mm' for f in no.findings)
+
+
+def test_screen_finds_what_the_spotter_cannot_see():
+    scene = ToyScene([('bleeding', 0.10)])
+    blind = Inspector(scene, KnownOnly(scene), Script(), InspectConfig(), 'look for bleeding')
+    blind.run()
+    assert blind.unknown == ('bleeding',) and blind.findings == []
+    ins, _ = _checked([('bleeding', 0.10)], 'look for bleeding', ['Yes, record it.'],
+                      score=0.9, kind='bleeding', screen_hits=('bleeding',))
+    assert [(f.status, f.robot_kind) for f in ins.findings] == [('confirmed', 'bleeding')]
+    assert score(ins)['reported'] == 1
