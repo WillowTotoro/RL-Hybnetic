@@ -177,11 +177,15 @@ class Phantom:
 
 
 def make_phantom(cfg):
-    """Phantom named by `phantom.kind`: "tubes" (default, centrelines in the config) or "colon"."""
+    """Phantom named by `phantom.kind`: "tubes" (default, centrelines in the config), "colon", or
+    "shaped_colon" (any ColonShape, see colon_shapes)."""
     kind = cfg['phantom'].get('kind', 'tubes')
     if kind == 'colon':
         from .colon import ColonPhantom
         return ColonPhantom(cfg)
+    if kind == 'shaped_colon':
+        from .colon_shapes import ShapedColon
+        return ShapedColon(cfg)
     if kind == 'tubes':
         return Phantom(cfg)
     raise ValueError(f'unknown phantom kind {kind!r}')

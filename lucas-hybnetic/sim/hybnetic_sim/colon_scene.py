@@ -13,6 +13,7 @@ import numpy as np
 
 from .colon_demo import UP, ColonSteering
 from .colon_lesions import KINDS, Lesions, WallLocator, clock
+from .colon_shapes import use_shape
 from .controller import _solve
 from .sim import YTubeSim
 from .spotter import LENS_RECESS, REACH, SIZE, inspection_config, sample_view
@@ -114,6 +115,9 @@ class InspectSteering(ColonSteering):
     slowly builds up the force that a fold or friction needs, and drops it once the tip moves.
     Braking is mostly left to friction: at the control rates a tracker allows, a stronger brake
     than mass / time step throws the capsule backwards.
+
+    With a hand on the string the magnets never pull backwards. A tip caught at a bend comes loose
+    suddenly, and magnets that still pull back then carry it out of the entry before they can turn.
     """
 
     MAX_AIM = math.radians(35.0)
@@ -125,6 +129,7 @@ class InspectSteering(ColonSteering):
 
     HAND_FORCE = 0.10            # N, the most the hand brakes or pulls
     HOLD_BIAS = 0.006            # N, pull that keeps the body straight
+    GRIP = 0.5                   # N s/m, fingers on a string that slides out faster than they pull it
 
     def __init__(self, sim, hand=None, **kw):
         super().__init__(sim, **kw)
@@ -134,10 +139,23 @@ class InspectSteering(ColonSteering):
         self.BACK_PULL = min(self.BACK_PULL, 0.4 * self.MAX_PULL)
         self.HOLD_BIAS = min(self.HOLD_BIAS, 0.5 * self.MAX_PULL)
         self.force_unit = min(0.006, 0.4 * self.MAX_PULL)
+        m = sim.model
+        self.feed_dof = int(m.jnt_dofadr[m.actuator_trnid[0, 0]])
+        self.feed_damping = float(m.dof_damping[self.feed_dof])
         self.cue = 'hold'
 
     def reset(self):
         super().reset()
+        p, _, d = self._pose()
+        q = self.sim.to_head(p)
+        ph, dph = self.sim.grid.phasors_at(q)
+        if self._score(ph, dph, self.sim.magnet_angles[None], d, d, 0.0)[0] > 1.0:
+            # The start angles point the field well off the tube, which would throw the tip out: search wider.
+            rng = np.random.default_rng(0)
+            ends = np.array([_solve(self.sim.grid, q, d, a, a, self.sim.moment, iters=30, field=self.field,
+                                    pull=1e-9, w_field=1.0, w_force=1.0, w_smooth=0.0, force_dir=d)[1]
+                             for a in rng.uniform(-math.pi, math.pi, (60, 4))])
+            self.sim.reset(magnet_angles=ends[int(self._score(ph, dph, ends, d, d, 0.0).argmin())])
         if self.hand:
             m = self.sim.model
             kp = 200.0
@@ -182,6 +200,8 @@ class InspectSteering(ColonSteering):
         pull = float(np.clip(self.level + self.KV * (ref - v), -self.MAX_PULL, self.MAX_PULL))
         if self.retrying:
             pull = sign * (-self.BACK_PULL if backing else self.MAX_PULL)
+            if self.hand:                               # backwards is the hand's job
+                pull = max(pull, 0.0)
         if self.hand:
             if ref > 0:
                 self.cue = 'let it slide' if ref > 0.6 * self.speed else 'let it slide slowly'
@@ -192,6 +212,10 @@ class InspectSteering(ColonSteering):
             rate = self.hand(t, self.cue, dt)
             sim.insertion_target = float(np.clip(sim.insertion_target, sim.insertion - 0.004, sim.insertion + 0.004))
             sim.set_insertion_rate(rate)
+            # Without a grip the string coasts on after a pull back, until the tip is out of the entry.
+            # Damping only: it stops the string, it cannot push it in.
+            running_out = sim.data.qvel[self.feed_dof] < min(rate, 0.0) - 0.003
+            sim.model.dof_damping[self.feed_dof] = self.GRIP if running_out else self.feed_damping
             if not self.retrying:                       # the hand sets the speed, the magnets keep it straight
                 pull = max(self.HOLD_BIAS if sign >= 0 else 0.0, self.level if sign > 0 else 0.0)
         side = np.cross(UP, d)
@@ -269,7 +293,7 @@ class ColonScene:
     CONTROL_HZ = 40.0
 
     def __init__(self, world: World, rng, lesions=None, kinds=KINDS, speed=0.010, pieces=1, view=None,
-                 grid=None, medium='clear'):
+                 grid=None, medium='clear', shape=None):
         self.world, self.rng, self.medium = world, rng, medium
         solid = SHAPES[world.magnet_shape]
         cfg = inspection_config(magnet=world.magnet_mm, shell=world.tip_mm, friction=world.friction,
@@ -280,6 +304,8 @@ class ColonScene:
         cfg['fluid'].update(viscosity=world.viscosity, density=world.density, piston=world.piston)
         cfg['feeder']['max_speed'] = 0.03
         cfg['magnets'].update(latency=world.latency, max_speed_deg=world.magnet_speed_deg)
+        if shape is not None:                              # another tube than Willow's phantom
+            use_shape(cfg, shape)
         self.sim = YTubeSim(cfg, grid=grid)
         self.phantom = self.sim.info['phantom']
         self.total = self.phantom.route_line('colon')[1][-1]
@@ -295,6 +321,8 @@ class ColonScene:
             if world.hand else None
         self.steer = InspectSteering(self.sim, head='follow', speed=speed, hand=hand)
         self.steer.reset()
+        if shape is not None:
+            self._settle()
         self.lesions.place(rng, self.camera.view.wall_rgba[:3], lesions, kinds)
         self.locator = WallLocator(self.phantom, cfg['tip_camera'].get('fovy', 100.0))
         self.start = self.progress()
@@ -420,14 +448,37 @@ class ColonScene:
         n = self.lesions.in_view(patch)
         return int(np.argmax(n)) if len(n) and max(n) > 0 else None
 
+    def true_depth(self, place):
+        """Where a place the robot reports really is along the centreline, m."""
+        return place.s
+
+    def true_point(self, place):
+        """Where to mark it in a video."""
+        return self._target(place)
+
     # ------------------------------------------------------- inside
-    def _aim(self, place, turn=(0.0, 0.0)):
+    def _settle(self, seconds=0.6):
+        """Bring the magnets in slowly while the hand grips the string. Switching the whole field on at
+        once can whip a tip that is not yet lined up back out of the entry."""
+        sim, m = self.sim, self.sim.model
+        full, grip = sim.moment, m.actuator_forcerange[0].copy()
+        m.actuator_forcerange[0] = (-InspectSteering.HAND_FORCE, InspectSteering.HAND_FORCE)
+        n = int(seconds * self.CONTROL_HZ)
+        for i in range(n):
+            sim.moment = full * (i + 1) / n
+            sim.step(1.0 / self.CONTROL_HZ)
+        sim.moment, m.actuator_forcerange[0] = full, grip
+        sim.insertion_target = sim.insertion
+
+    def _target(self, place):
+        """World point to look at."""
         from .colon_lesions import wall_point
         if place.ring:
-            target = self.phantom.point_at('colon', place.s)[0]
-        else:
-            target = wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
-        d = target - self.sim.tip_state().position
+            return self.phantom.point_at('colon', place.s)[0]
+        return wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
+
+    def _aim(self, place, turn=(0.0, 0.0)):
+        d = self._target(place) - self.sim.known_tip().position
         d /= np.linalg.norm(d)
         right = np.cross(d, UP)
         d = d + math.tan(turn[0]) * right / max(np.linalg.norm(right), 1e-6) + math.tan(turn[1]) * np.asarray(UP)
@@ -435,7 +486,8 @@ class ColonScene:
 
     def _camera_pose(self):
         d = self.sim.data
-        return d.cam_xmat[self.camera.cam_id].reshape(3, 3).copy(), d.cam_xpos[self.camera.cam_id].copy()
+        rot, pos = d.cam_xmat[self.camera.cam_id].reshape(3, 3).copy(), d.cam_xpos[self.camera.cam_id].copy()
+        return self.sim.tracker.camera(rot, pos) if self.sim.tracker else (rot, pos)
 
     def sim_forward(self):
         import mujoco

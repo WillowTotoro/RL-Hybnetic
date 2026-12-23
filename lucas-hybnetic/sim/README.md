@@ -374,6 +374,149 @@ magnet -10 %; friction -25 % and magnet +10 %. "Through" is out of 3.
   which is a simulation fault. Those failures do not count as evidence about the design.
 - MuJoCo's cable needed help: overlapping wall boxes, joint armature and form drag in the water.
 
+## Driving by the tip camera, colon shape unknown (2026-12-22)
+
+`hybnetic_sim/opening.py` finds the way ahead in one picture: the LED is next to the camera, so near is
+bright and far is dark. No training. `hybnetic_sim/camera_nav.py` steers the magnets towards it and
+recovers when a wall or fold hides it: pull back a little, look around with the nose, go further back, and
+after five tries stop and ask a person.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --seed 110 --video runs/nav.mp4
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 200 --driver camera   # or map, blind
+    MUJOCO_GL=egl python -m hybnetic_sim.opening --frames 600                              # the finder alone
+
+It does not use the centreline, the walls or the length (a test blocks access to them while it drives).
+It does use the simulator's tip position, tip direction and camera roll, which stand in for ultrasound
+and a roll sensor.
+
+Runs that reached the end, seeds 200-219, not used while tuning. Friction, string, magnet, fluid, drives, lighting and
+lesions vary; **the colon is the same S-shaped piece every time**:
+
+| Driver | Reached the end | Median time |
+|---|---|---|
+| Tip camera, clear or tinted fluid (sight 8-20 cm) | 20 of 20 | 19.2 s |
+| Tip camera, cloudy fluid (sight 3-6 cm) | 18 of 20; 2 stopped and asked | 18.7 s |
+| Known centreline (the loop's current driver) | 19 of 20 | 20.5 s |
+| No camera: on in the direction it was moving | 4 of 20 | 43.2 s |
+
+20 runs cannot separate the first three rows. An earlier batch (seeds 100-119) gave 18 of 20: one false
+"I see daylight, this is the end" stop, a rule since removed, and one that gave up 2 mm before the end.
+Finder alone, 600 random tip poses: 3.7 deg median (10.7 deg at the 90th percentile) from the direction
+of the tube 25 mm ahead; 5.2 and 14.9 deg in cloudy fluid.
+
+`CameraColonScene` can replace `ColonScene` in `inspect_loop.Inspector`. Only `explore` is by camera:
+`approach` and `locate` still place lesions with the known tube; `UnknownColonScene` (below) does without it.
+
+Limits: one colon shape here (random shapes: next section); rigid, clean walls; lesions do not block the tip; no blood on the lens, bubbles,
+debris or collapsed tube. The robot cannot tell that it has reached the end. When the nose touches a wall
+the renderer can look through it, which a real camera cannot.
+
+**Fog was never drawn before this.** MuJoCo copies fog settings when a renderer is made, and `TipCamera` set
+them afterwards, so the coloured or cloudy medium of `TipView` had no effect on any earlier picture.
+`TipCamera(fog=True)` draws it. The default is unchanged, so earlier datasets and detectors still match.
+
+## Colon shapes the driver has never seen, and fog (2026-12-23)
+
+`hybnetic_sim/colon_shapes.py` makes a new colon per seed: 25-42 cm long, 22-28 mm bore, bends of 30-60 mm radius
+and 30-130 deg, folds 16-26 mm apart and 2.5-4.5 mm high. These ranges are guesses, not anatomy. The tubes are flat,
+because the magnet head only moves in one plane.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.colon_shapes                                      # draws a sheet of shapes
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 500 --unseen --fluid milky --sight 25   # or --winding
+
+Fluids (`--fluid`): `clear`; `dark` sends no light back; `milky` and `bloody` glow in the LED light, so the way ahead
+is bright instead of dark. The first finder looked only for dark and failed 12 of 12 milky runs. It now has three cues
+(darker, paler, or tinted like the fluid) and uses the clearest one, without training. The table is for that finder.
+
+Runs that reached the end, 20 shapes per column, not used while tuning (seeds 500-519, and 700-719 with `--winding`, a
+harder set with only sharp bends to and fro: 28-36 mm radius, 100-180 deg each after the first). Every row of a column has
+the same shapes. Magnet, string, friction and lighting vary too. No run left the tube or crashed the simulation.
+
+| Driver, fluid, sight | Random shapes | Winding shapes |
+|---|---|---|
+| Tip camera, clear, 8-20 cm | 20 of 20 | 19 of 20 |
+| Tip camera, dark, 25 mm | 20 of 20 | not run |
+| Tip camera, milky, 40 mm | 20 of 20 | not run |
+| Tip camera, milky, 25 mm | 20 of 20 | 20 of 20 |
+| Tip camera, milky, 15 mm | 20 of 20 | not run |
+| Tip camera, bloody, 25 mm | 16 of 20; 4 stopped and asked | 17 of 20; 2 asked, 1 stuck |
+| No camera | 17 of 20 | 12 of 20 |
+| Known centreline | 20 of 20 | not run |
+
+**The first set is too easy to show what the camera adds**: pulled on in the direction it was moving, the tip follows
+the walls through most of it (17 of 20). The winding set was made after seeing that. On its 20 shapes the camera in clear
+fluid got through 7 where driving without it got stuck, and never the other way round (sign test p = 0.016).
+Bloody fluid at 25 mm is not solved. In the four failures of the first set the fluid was often close to the wall in
+colour, so the opening does not stand out. That is a likely cause, not a proven one. 20 of 20 still allows a true
+failure rate of up to 14% (95%, one-sided).
+
+Limits, on top of those above: flat shapes in guessed ranges, fog of one even colour (no clots, flow or lens smears),
+tip position, direction and roll from the simulator.
+
+`_settle` in `colon_scene.py`: in a new shape the magnet field is ramped up over 0.6 s while the string is held.
+Switching it on at once threw the tip out of the entry in some shapes.
+
+### Full loop in unknown colons, and a trained finder
+
+`--driver camera` runs the inspection loop below without the tube: no centreline, walls, bore or length
+(`camera_scene.py`). A lesion is placed by crossing the lines of sight of several pictures; the camera drives closer
+and holds still by its own path. The known tube is used only to score the run and draw the video.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_loop --driver camera --shape random --medium milky --seed 848 --video
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_sweep --driver camera --shape winding --medium clear --first-seed 870 --runs 10
+
+- **Way ahead**: `opening_net.py`, a small network trained on 13,500 pictures, is now the default finder. The colour cues
+  above (`camera_nav --finder cues`) got lost in 2 of 9 clear loop runs, where a wall right at the lens was overexposed.
+- **Lesion finder**: `models/colon_spotter_any`, retrained on random shapes, all fluids and pictures from drives.
+
+Final test, shapes, fluids and robots not used before (random: seeds 860-869, winding: 870-879):
+
+| | Clear, random | Clear, winding | Milky, random | Milky, winding |
+|---|---|---|---|---|
+| Reached the end | 10 of 10 | 7 of 10 | 10 of 10 | 4 of 10 |
+| Broke off, tip thrown out of the entry | 0 | 1 | 0 | 4 |
+| Lesions reported | 18 of 20 | 17 of 21 | 18 of 18 | 7 of 20 |
+| Needless questions | 17 | 24 | 9 | 10 |
+| Position error, median | 6 mm | 4 mm | 4 mm | 7 mm |
+
+The remaining runs hit the 240 s limit. Driving alone in bloody fluid (25 mm sight, 20 random shapes, seeds 920-939):
+20 of 20 reached the end.
+
+**The broken-off runs** are reported as "the cable went through the wall", but the tip had left the entry first. It got
+caught at a sharp bend 4 to 6 cm in, the magnets pulled it back at full strength to try again, it came loose suddenly, and
+the magnets could not turn in time to stop it. Two changes in `InspectSteering`: the hand stops a string that runs out by
+itself (`GRIP`), and with a hand on the string the magnets never pull backwards; the hand does that. New winding shapes:
+
+| Winding shapes | Clear: reached the end | Clear: lesions | Milky: reached the end | Milky: lesions |
+|---|---|---|---|---|
+| Before (seeds 870-879) | 7 of 10 | 17 of 21 | 4 of 10 | 7 of 20 |
+| Grip only (880-889; clear: 9 runs) | 5 of 9 | 11 of 21 | 8 of 10 | 16 of 21 |
+| Grip, and the hand pulls back (890-899) | 9 of 10 | 21 of 24 | 10 of 10 | 18 of 21 |
+
+The rows have different shapes. Of the six runs of the second row that broke off, five no longer do when replayed. In the sixth, with
+a very weak magnet, the tip turned round in the tube. The one new broken-off run was at a lesion 2 cm behind the entry.
+
+**Real motor speed** (`--motors real`, on the branch of PR 12, merged for the test only): driving alone 24 of 24 random colons, clear (seeds
+1400-1407 and 1420-1435), with and without the hand change. Seeds 1400-1407 were 5 of 8 with the colour cues. The
+whole loop in milky fluid, random shapes, seeds 890-899: 10 of 10 reached the end, 18 of 20 lesions.
+
+**Tracking errors** (`--track-error MM DEG`, `tracking.py`): the robot gets the position and direction of its tip 20 times a second,
+50 ms late, smoothed, and wrong by this much (root mean square). Half of the variance drifts over 5 s. The size to compare with is 1.8 mm and 3.5 deg,
+published for ultrasound tracking of a capsule in a pig stomach. Milky fluid; the same colons in each row:
+
+| Error of position, direction | Driving, 12 winding shapes (seeds 940-951) | Loop, 10 random shapes (900-909): reached the end | Lesions |
+|---|---|---|---|
+| None (delay and smoothing only) | 12 of 12 | 9 | 19 of 23 |
+| 2 mm, 4 deg | 12 of 12 | 8 | 18 of 23 |
+| 4 mm, 8 deg | 12 of 12 | 9 | 19 of 23 |
+
+No loss shows at these sizes, but ten colons can only show a large one. The runs that did not reach the end hit the 240 s limit, except
+one at 4 mm that broke off. Not tested: tracking that drops out or jumps, errors together with real motor speed, larger errors.
+
+**Main weakness**: normal folds close to the lens are taken for narrowings, which causes most needless questions.
+The open far end of the simulated tube is sometimes asked about too. Tip position, direction and roll still come from the
+simulator, and the motors are ideal here.
+
 ## Full inspection loop in the colon (2026-12-22)
 
 One run does everything: drive through the folded colon in liquid, spot a possible lesion

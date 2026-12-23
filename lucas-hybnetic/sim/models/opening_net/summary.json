@@ -1,0 +1,13 @@
+{
+ "test": {
+  "frames": 4500,
+  "way_in_view": 0.885,
+  "seen": 0.971,
+  "error_deg_median": 2.4,
+  "error_deg_p90": 7.2,
+  "wrong_by_30_deg": 0.0018,
+  "false_seen": 0.102
+ },
+ "train_frames": 13500,
+ "epochs": 8
+}

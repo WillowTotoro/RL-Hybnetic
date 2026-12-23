@@ -23,6 +23,7 @@ import numpy as np
 from .colon_lesions import FINDINGS, NAMES
 from .doctor import ConsoleDoctor, SimDoctor, parse_instruction, parse_reply
 from .spotter import Detection
+from .tracking import tracking_error
 
 
 @dataclass
@@ -412,12 +413,17 @@ def score(inspector):
     hit = {f.truth for f in confirmed if f.truth in real}
     named = {f.truth for f in confirmed if f.truth in real and f.robot_kind == items[f.truth]['kind']}
     reach = max(r['progress'] for r in inspector.log)
-    err = [abs(f.place.s - items[f.truth]['s']) for f in confirmed if f.truth is not None]
+    depth = getattr(inspector.scene, 'true_depth', lambda place: place.s)
+    err = [abs(depth(f.place) - items[f.truth]['s']) for f in confirmed if f.truth is not None]
     asked = [f for f in inspector.findings if f.dialogue]
+    # The sim's tube ends in an open rim, which looks like a narrowing. A colon has none, so count it apart.
+    end = getattr(inspector.scene, 'total', np.inf)
+    rim = [f for f in asked if f.truth is None and depth(f.place) > end - 0.020]
     return dict(outcome=inspector.outcome, finished=inspector.outcome == 'reached the end',
                 lesions=len(real), reported=len(hit), named_right_by_robot=len(named),
                 passed_unreported=sum(items[i]['s'] < reach and i not in hit for i in real),
-                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked),
+                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked) - len(rim),
+                open_end_questions=len(rim),
                 duplicates=len([f for f in confirmed if f.truth in real]) - len(hit),
                 settled_by=[f.how for f in confirmed],
                 dismissed=sum(f.status == 'dismissed' for f in inspector.findings),
@@ -485,14 +491,26 @@ def write_log(inspector, out):
 
 
 def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
-            unsure=0.2, cfg=None, log=True, medium='clear', checker=None, kinds=None):
+            unsure=0.2, cfg=None, log=True, medium='clear', checker=None, kinds=None,
+            driver='map', shape=None, tracking=None):
+    """driver: 'map' knows the tube, 'camera' does not. shape: None (the phantom), 'random' or 'winding',
+    another colon for every seed. tracking: error of the tip's position (m) and direction (rad) as the robot
+    knows it, for the camera driver only; None: exact."""
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
-    scene = ColonScene(world, rng, lesions=lesions, medium=medium, **({'kinds': kinds} if kinds else {}))
+    kw = dict(lesions=lesions, medium=medium, **({'kinds': kinds} if kinds else {}))
+    if shape:
+        from .colon_shapes import random_shape
+        kw['shape'] = random_shape(seed, winding=shape == 'winding')
+    if driver == 'camera':
+        from .camera_scene import UnknownColonScene
+        scene = UnknownColonScene(world, rng, tracking=tracking, **kw)
+    else:
+        scene = ColonScene(world, rng, **kw)
     if doctor == 'ask':
         doc = ConsoleDoctor(str(Path(out) / 'question.png'))
     else:
@@ -501,10 +519,14 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
     if video:
         from .inspect_video import InspectVideo
         rec = InspectVideo(video, scene)
-    ins = Inspector(scene, spotter or Spotter(), doc, cfg, look_for, rec, checker)
+    if spotter is None:                                   # the second one was trained on many colons, not one
+        models = Path(__file__).resolve().parents[1] / 'models'
+        spotter = Spotter(models / ('colon_spotter_any' if driver == 'camera' or shape else 'colon_spotter'))
+    ins = Inspector(scene, spotter, doc, cfg, look_for, rec, checker)
     try:
         ins.run()
-        res = dict(seed=seed, medium=medium, **score(ins), moment_Am2=round(scene.sim.moment, 4),
+        res = dict(seed=seed, medium=medium, driver=driver, shape=shape, tracking=tracking, **score(ins),
+                   moment_Am2=round(scene.sim.moment, 4),
                    **{k: round(v, 5) if isinstance(v, float) else v for k, v in asdict(world).items()})
         if rec:
             rec.finish(ins)
@@ -527,7 +549,11 @@ def main():
     ap.add_argument('--doctor', choices=('sim', 'ask'), default='sim')
     ap.add_argument('--lesions', type=int, help='how many to place, decoys included (default: random 2-4)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, cable and fluid, no variation')
-    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
+    ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
+    ap.add_argument('--track-error', type=float, nargs=2, metavar=('MM', 'DEG'),
+                    help='error of the tip position and direction the robot goes by (camera driver only)')
     ap.add_argument('--video', action='store_true')
     ap.add_argument('--checker', choices=('spotter', 'qwen'), default='spotter', help='who decides the second look')
     ap.add_argument('--qwen-adapter', help='LoRA folder, e.g. runs/vlm_colon/adapter; none = Qwen as it comes')
@@ -540,7 +566,8 @@ def main():
         checker = QwenChecker(adapter=a.qwen_adapter, mode=a.qwen_mode)
     res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
                   str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, checker=checker,
-                  kinds=tuple(a.kinds) if a.kinds else None)
+                  kinds=tuple(a.kinds) if a.kinds else None, driver=a.driver, shape=a.shape,
+                  tracking=tracking_error(a.track_error))
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))
 

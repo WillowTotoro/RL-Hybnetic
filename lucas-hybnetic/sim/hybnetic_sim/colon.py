@@ -138,19 +138,21 @@ class ColonPhantom(Phantom):
 
         The rounded crest is the capsule; the flank below it is filled by more capsules down
         to the wall, so nothing can hook under a fold."""
+        return [c for p, d, side, th in self.folds()
+                for c in self._fold(p, side, th, FOLD_HEIGHT, FOLD_HALF_ANGLE, parts)]
+
+    def _fold(self, p, side, th, fold_height, half_angle, parts):
         r = 0.5 * FOLD_THICKNESS
         up = np.array([0.0, 1.0, 0.0])
-        phi = np.linspace(-1.0, 1.0, parts + 1) * FOLD_HALF_ANGLE * 0.98
-        height = FOLD_HEIGHT * np.sqrt(1.0 - (phi / FOLD_HALF_ANGLE) ** 2)
+        phi = np.linspace(-1.0, 1.0, parts + 1) * half_angle * 0.98
+        height = fold_height * np.sqrt(1.0 - (phi / half_angle) ** 2)
         out = []
-        for p, d, side, th in self.folds():
-            for layer in (0.0, 0.0022):
-                rad = self.r_in - height + r + layer
-                pts = [p + q * (math.cos(th + f) * side + math.sin(th + f) * up)
-                       for q, f in zip(rad, phi)]
-                for i, (a, b) in enumerate(zip(pts[:-1], pts[1:])):
-                    if min(rad[i], rad[i + 1]) < self.r_in + r:      # skip parts buried in the wall
-                        out.append((a, b, r))
+        for layer in (0.0, 0.0022):
+            rad = self.r_in - height + r + layer
+            pts = [p + q * (math.cos(th + f) * side + math.sin(th + f) * up) for q, f in zip(rad, phi)]
+            for i, (a, b) in enumerate(zip(pts[:-1], pts[1:])):
+                if min(rad[i], rad[i + 1]) < self.r_in + r:      # skip parts buried in the wall
+                    out.append((a, b, r))
         return out
 
     def extra_geoms_xml(self):

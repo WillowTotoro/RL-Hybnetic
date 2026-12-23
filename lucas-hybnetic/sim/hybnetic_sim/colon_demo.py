@@ -69,7 +69,7 @@ class ColonSteering:
         self.stuck_at, self.stuck_s = None, 0.0
 
     def _pose(self):
-        p = self.sim.tip_state().position
+        p = self.sim.known_tip().position
         s, _ = self.phantom.project('colon', np.array([p[0], 0.0, p[2]]))
         _, d = self.phantom.point_at('colon', s + self.lookahead)
         return p, s, d
