@@ -414,3 +414,70 @@ the renderer can look through it, which a real camera cannot.
 **Fog was never drawn before this.** MuJoCo copies fog settings when a renderer is made, and `TipCamera` set
 them afterwards, so the coloured or cloudy medium of `TipView` had no effect on any earlier picture.
 `TipCamera(fog=True)` draws it. The default is unchanged, so earlier datasets and detectors still match.
+
+## Full inspection loop in the colon (2026-12-22)
+
+One run does everything: drive through the folded colon in blood-like fluid, spot a possible lesion
+from a distance, move closer, hold still and look again, ask the doctor in words, carry on, and
+write a report of what was found and where.
+
+    python -m hybnetic_sim.inspect_loop --seed 3 --video                 # simulated doctor
+    python -m hybnetic_sim.inspect_loop --seed 3 --doctor ask            # you type the doctor's answers
+    python -m hybnetic_sim.inspect_loop --look-for "only look for polyps"
+    python -m hybnetic_sim.inspect_sweep --runs 40 --out runs/inspect_sweep
+    python -m pytest -q test/test_inspect.py
+
+(`MUJOCO_GL=egl` in front on a machine without a display.) Each run folder gets `report.md`,
+`report.json`, the pictures shown to the doctor, `run.mp4` with `--video`, and `flight.npz`: every
+camera frame at 10 Hz with the time, tip pose, magnet angles and commands, the cue to the hand,
+the phase, the detection and the instruction. That is the data a learned policy would need later.
+
+| File | What it does |
+|---|---|
+| `inspect_loop.py` | The loop, the report, the log. Knows nothing about tubes: another organ needs its own scene class. |
+| `colon_scene.py` | The colon as a scene: physics, steering, the hand on the string, what varies between runs. |
+| `colon_lesions.py` | Bumps, rough patches, narrowings and red-stain decoys; pixel to wall position. |
+| `spotter.py` | Small network that finds lesions and says where in the image they are. Makes its own training frames. |
+| `doctor.py` | Understands the doctor's reply (yes, no, "that's a rough patch", closer, further, stop). Asks again if unclear. |
+
+**The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
+camera. The string cannot be pushed. The four magnets pull the tip in, and a person lets the string
+slide, holds it, or pulls it back when the loop says so. The simulated hand reacts 0.2 to 0.7 s late
+and at an uneven speed.
+
+**Why the string must be held.** With the magnets alone the tip does not stay in front of a lesion.
+It weighs a few grams or less, the drives need up to a second to change the pull, and in that time
+it moves several centimetres. With the string held it stops.
+
+**Results** (24 seeds not used for tuning or training, `inspect_sweep --first-seed 200 --runs 24`, simulated doctor)
+
+| | |
+|---|---|
+| Reached the end | 23 of 24 (in the other, MuJoCo let the string go through the wall) |
+| Lesions found, confirmed and reported | 41 of 49, all 41 with the right name before the doctor answered |
+| By type | narrowing 16 of 16, rough patch 14 of 16, bump 11 of 17 |
+| Questions to the doctor about nothing | 3 of 47; none about the 20 red-stain decoys |
+| Reported twice | 3 |
+| Position error along the colon | median 2.9 mm, 90 % within 7.6 mm |
+| First noticed from / nearest view | median 55 mm / 20 mm |
+| Time per run | median 57 s simulated |
+
+In 6 of the 8 misses the robot had noticed the place and gone to it, but the second look did not show
+the lesion, so it moved on without asking. The other two were passed without being noticed. The robot
+also made 74 detours (about 3 per run) to places where the second look showed nothing. Magnet shape
+and strength, friction and string thickness made no clear difference, but 24 runs is few for that.
+
+**Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
+cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
+and piston effect 0-1, magnet strength +-15 %, drive speed 60-220 deg/s, command delay 0-0.12 s, the
+hand, LED, wall colour and camera noise.
+
+**What it still takes from the simulator**
+- The tip's true position and direction, standing in for ultrasound tracking.
+- The colon's shape. Steering follows the known centreline, and a lesion's position is where the
+  camera ray meets the known wall. Driving in a colon of unknown shape is the next step.
+- The driver is hand-written (`InspectSteering`). The trained policy ppo8 is not used: it learned the
+  branching tube with another magnet.
+- **Clear pictures.** The fluid acts on the motion (drag, piston effect, buoyancy) but the camera sees
+  through it as if it were clear: the fog settings in `tip_camera.py` never reached the renderer.
+- Lesions are painted shapes without contact. Walls are rigid.

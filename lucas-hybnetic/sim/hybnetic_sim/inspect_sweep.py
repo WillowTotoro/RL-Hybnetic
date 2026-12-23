@@ -17,10 +17,10 @@ import numpy as np
 
 
 def _one(job):
-    seed, out, murky = job
+    seed, out = job
     from .inspect_loop import run_one
     try:
-        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), murky=murky)
+        return run_one(seed, str(Path(out) / f'run_{seed:03d}'))
     except Exception as e:                                # one broken run must not lose the others
         return dict(seed=seed, error=repr(e))
 
@@ -53,7 +53,6 @@ def main():
     ap.add_argument('--runs', type=int, default=40)
     ap.add_argument('--first-seed', type=int, default=0)
     ap.add_argument('--workers', type=int, default=os.cpu_count())
-    ap.add_argument('--murky', type=float, default=0.0, help='chance of a cloudy fluid per run')
     ap.add_argument('--out', default='runs/inspect_sweep')
     a = ap.parse_args()
     os.environ.setdefault('OMP_NUM_THREADS', '1')
@@ -62,7 +61,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     with ProcessPoolExecutor(a.workers) as pool:
-        jobs = [pool.submit(_one, (s, a.out, a.murky)) for s in range(a.first_seed, a.first_seed + a.runs)]
+        jobs = [pool.submit(_one, (s, a.out)) for s in range(a.first_seed, a.first_seed + a.runs)]
         for fut in as_completed(jobs):
             r = fut.result()
             rows.append(r)

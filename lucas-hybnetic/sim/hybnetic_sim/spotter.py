@@ -9,7 +9,11 @@ not give. Any object with the same `detect(image) -> [Detection]` can replace it
     for w in 0 1 2 3; do python -m hybnetic_sim.spotter collect --frames 2500 --worker $w --out data/colon_frames & done; wait
     python -m hybnetic_sim.spotter train --frames data/colon_frames --out models/colon_spotter
 
-Workers 0, 1, ... draw different seeds; the last worker's file is the test set.
+    # then again with frames from real drives, where the first network makes its mistakes
+    for w in 0 1 2 3; do python -m hybnetic_sim.spotter collect --driven --name driven --frames 1100 --worker $w --out data/colon_frames & done; wait
+    python -m hybnetic_sim.spotter train --frames data/colon_frames --start models/colon_spotter --lr 1e-3 --epochs 6
+
+Workers 0, 1, ... draw different seeds; the last worker's file of each kind is only tested on.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from .tip_camera import TipCamera, TipView, led_colour
 
 SIZE, GRID = 128, 16
 CELL = SIZE // GRID
+LENS_RECESS = 0.001            # m behind the front of the tip
 REACH = 0.20                   # m, further than the line of sight in the S-shaped tube
 MIN_PIXELS = 12                # a lesion with fewer pixels in view is neither positive nor negative
 MIN_CELL = 6                   # pixels of a lesion that make its cell positive
@@ -43,7 +48,8 @@ class Detection:
 
 
 def sample_view(rng, murky=0.15):
-    """Random wall colour, LED and medium. Clear = you can see 8-20 cm; murky = 3-6 cm."""
+    """Random wall colour, LED and noise. The medium set here has no effect yet: MuJoCo reads the
+    fog settings only when a renderer is made, so every picture shows clear fluid."""
     kelvin = rng.uniform(2700, 6500)
     fog_end = rng.uniform(0.03, 0.06) if rng.random() < murky else rng.uniform(0.08, 0.20)
     wall = colorsys.hsv_to_rgb(rng.uniform(0.97, 1.06) % 1.0, rng.uniform(0.25, 0.55), rng.uniform(0.55, 0.85))
@@ -63,7 +69,7 @@ class PoseSampler:
         self.a = np.array([c[0] for c in caps])
         self.b = np.array([c[1] for c in caps])
         self.r = caps[0][2]
-        self.nose = 0.5 * sim.cfg['tip']['shell_length'] + 0.0003
+        self.nose = 0.5 * sim.cfg['tip']['shell_length'] - LENS_RECESS
         self.max_off = self.ph.r_in - sim.cfg['tip']['shell_radius'] - 0.0005
 
     def _blocked(self, p):
@@ -101,7 +107,8 @@ def inspection_config(targets=4, **tip):
     from .colon_demo import tip_config
     cfg = tip_config(**{**dict(shell=(6.0, 16.0), magnet=(4.0, 10.0), cable=2.5, cable_modulus=2e7,
                                cable_density=1200.0), **tip})
-    cfg['tip_camera']['enabled'] = True
+    # The lens sits behind the rounded nose, so a wall the tip touches is still in front of it.
+    cfg['tip_camera'].update(enabled=True, offset=-LENS_RECESS)
     cfg['targets'].update(count=targets, ring_parts=48)
     return cfg
 
@@ -145,6 +152,40 @@ def collect(frames, seed, murky=0.15, kinds=None):
     cam.close()
     sim.close()
     return np.stack(imgs[:frames]), np.stack(maps[:frames]), np.array(scene[:frames])
+
+
+def collect_driven(frames, seed, spotter=None):
+    """Like collect, but from full inspection runs: the views, mistakes included, that the robot
+    really gets when it drives with the current network. Training on these removes most false alarms."""
+    from .colon_scene import ColonScene, World
+    from .doctor import SimDoctor
+    from .inspect_loop import InspectConfig, Inspector
+    imgs, maps, scene = [], [], []
+    k = 0
+    while len(imgs) < frames:
+        rng = np.random.default_rng([seed, k])
+        sc = ColonScene(World.sample(rng), rng)
+        last = [None]
+
+        def keep(ins):
+            p = sc.sim.tip_state()
+            now = np.r_[1e3 * p.position, 50.0 * p.axis]
+            if last[0] is not None and np.linalg.norm(now - last[0]) < 1.0:
+                return                                    # hardly moved: the same picture again
+            try:
+                lab = sc.lesions.label_map(sc.camera.segmentation())
+            except IndexError:
+                return
+            last[0] = now
+            imgs.append(ins.image)
+            maps.append(lab)
+            scene.append(k)
+        ins = Inspector(sc, spotter or Spotter(), SimDoctor(rng, delay=0.5), InspectConfig(max_seconds=70.0), on_frame=keep)
+        ins.run()
+        sc.close()
+        k += 1
+        print(f'run {k}: {ins.outcome}, {len(imgs)} frames', flush=True)
+    return np.stack(imgs), np.stack(maps), np.array(scene)
 
 
 def cell_targets(maps):
@@ -240,16 +281,21 @@ def evaluate(probs, maps):
             'empty_frames': clean, 'false_alarm_rate': round(alarms / max(clean, 1), 3)}
 
 
-def train(files, out, epochs=14, batch=64, lr=2e-3, seed=0, test_file=None):
+def train(files, out, epochs=14, batch=64, lr=2e-3, seed=0, test_file=None, driven=(), start=None):
+    """driven: frame files from `collect --driven`; the last one is only tested on. start: folder of
+    a trained network to continue from."""
     import torch
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     files = sorted(files)
     test_file = test_file or files[-1]
-    data = [np.load(f) for f in files if f != test_file]
+    driven = sorted(driven)
+    data = [np.load(f) for f in [f for f in files if f != test_file] + driven[:-1]]
     x, m = np.concatenate([d['images'] for d in data]), np.concatenate([d['maps'] for d in data])
     y, ok = cell_targets(m)
     net = build(torch)
+    if start:
+        net.load_state_dict(torch.load(Path(start) / 'model.pt', map_location='cpu', weights_only=True))
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-3)
     steps = epochs * (len(x) // batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, lr, total_steps=steps)
@@ -274,11 +320,16 @@ def train(files, out, epochs=14, batch=64, lr=2e-3, seed=0, test_file=None):
             losses.append(loss.item())
         print(f'epoch {ep + 1}/{epochs}  loss {np.mean(losses):.4f}  {time.time() - t0:.0f} s', flush=True)
     net.eval()
-    t = np.load(test_file)
-    with torch.no_grad():
-        probs = np.concatenate([net(_prep(torch, t['images'][i:i + 256])).softmax(1).numpy()
-                                for i in range(0, len(t['images']), 256)])
-    res = dict(evaluate(probs, t['maps']), train_frames=len(x), test_frames=len(probs), epochs=epochs)
+
+    def test(path):
+        t = np.load(path)
+        with torch.no_grad():
+            probs = np.concatenate([net(_prep(torch, t['images'][i:i + 256])).softmax(1).numpy()
+                                    for i in range(0, len(t['images']), 256)])
+        return dict(evaluate(probs, t['maps']), test_frames=len(probs))
+    res = dict(random_poses=test(test_file), train_frames=len(x), epochs=epochs)
+    if driven:
+        res['driven'] = test(driven[-1])
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     torch.save(net.state_dict(), out / 'model.pt')
@@ -298,20 +349,25 @@ def main():
     c.add_argument('--kinds', default=None,
                    help='comma list of lesion kinds to place (default KINDS); e.g. add the held-out '
                         'bleeding,mass for vlm_colon. Label values: 1 + colon_lesions.ALL_KINDS index')
+    c.add_argument('--driven', action='store_true', help='take the frames from inspection runs with the current network')
     c.add_argument('--name', default='colon', help='file prefix: <name>_w<worker>.npz')
     t = sub.add_parser('train')
     t.add_argument('--frames', default='data/colon_frames')
     t.add_argument('--out', default='models/colon_spotter')
+    t.add_argument('--start', help='folder of a trained network to continue from')
+    t.add_argument('--lr', type=float, default=2e-3)
     t.add_argument('--epochs', type=int, default=14)
     a = ap.parse_args()
     if a.cmd == 'collect':
         kinds = tuple(a.kinds.split(',')) if a.kinds else None
-        x, m, s = collect(a.frames, 1000 + a.worker, a.murky, kinds)
+        x, m, s = collect_driven(a.frames, 5000 + a.worker) if a.driven else \
+            collect(a.frames, 1000 + a.worker, a.murky, kinds)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s)
         print(f'worker {a.worker}: {len(x)} frames, {np.mean([q.any() for q in m]):.0%} with a lesion in view')
     else:
-        train([str(p) for p in Path(a.frames).glob('colon_w*.npz')], a.out, a.epochs)
+        train([str(p) for p in Path(a.frames).glob('colon_w*.npz')], a.out, a.epochs, lr=a.lr,
+              driven=[str(p) for p in Path(a.frames).glob('driven_w*.npz')], start=a.start)
 
 
 if __name__ == '__main__':

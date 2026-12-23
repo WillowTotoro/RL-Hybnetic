@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -93,7 +94,9 @@ class PhasorFieldGrid:
             phasors = np.stack(list(pool.map(_plane, jobs)))  # (nx, ny, nz, 3, 4, 3)
         if cache:
             CACHE_DIR.mkdir(exist_ok=True)
-            np.savez_compressed(path, phasors=phasors)
+            part = path.with_name(f'{path.stem}.{os.getpid()}.npz')      # another process may be reading path
+            np.savez_compressed(part, phasors=phasors)
+            os.replace(part, path)
         return cls(axes, phasors)
 
     def contains(self, p):
