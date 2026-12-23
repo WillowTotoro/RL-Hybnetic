@@ -13,6 +13,7 @@ import numpy as np
 
 from .colon_demo import UP, ColonSteering
 from .colon_lesions import KINDS, Lesions, WallLocator, clock
+from .colon_shapes import use_shape
 from .controller import _solve
 from .sim import YTubeSim
 from .spotter import LENS_RECESS, REACH, SIZE, inspection_config, sample_view
@@ -138,6 +139,16 @@ class InspectSteering(ColonSteering):
 
     def reset(self):
         super().reset()
+        p, _, d = self._pose()
+        q = self.sim.to_head(p)
+        ph, dph = self.sim.grid.phasors_at(q)
+        if self._score(ph, dph, self.sim.magnet_angles[None], d, d, 0.0)[0] > 1.0:
+            # The start angles point the field well off the tube, which would throw the tip out: search wider.
+            rng = np.random.default_rng(0)
+            ends = np.array([_solve(self.sim.grid, q, d, a, a, self.sim.moment, iters=30, field=self.field,
+                                    pull=1e-9, w_field=1.0, w_force=1.0, w_smooth=0.0, force_dir=d)[1]
+                             for a in rng.uniform(-math.pi, math.pi, (60, 4))])
+            self.sim.reset(magnet_angles=ends[int(self._score(ph, dph, ends, d, d, 0.0).argmin())])
         if self.hand:
             m = self.sim.model
             kp = 200.0
@@ -269,7 +280,7 @@ class ColonScene:
     CONTROL_HZ = 40.0
 
     def __init__(self, world: World, rng, lesions=None, kinds=KINDS, speed=0.010, pieces=1, view=None,
-                 grid=None):
+                 grid=None, shape=None):
         self.world, self.rng = world, rng
         solid = SHAPES[world.magnet_shape]
         cfg = inspection_config(magnet=world.magnet_mm, shell=world.tip_mm, friction=world.friction,
@@ -280,6 +291,8 @@ class ColonScene:
         cfg['fluid'].update(viscosity=world.viscosity, density=world.density, piston=world.piston)
         cfg['feeder']['max_speed'] = 0.03
         cfg['magnets'].update(latency=world.latency, max_speed_deg=world.magnet_speed_deg)
+        if shape is not None:                              # another tube than Willow's phantom
+            use_shape(cfg, shape)
         self.sim = YTubeSim(cfg, grid=grid)
         self.phantom = self.sim.info['phantom']
         self.total = self.phantom.route_line('colon')[1][-1]
@@ -294,6 +307,8 @@ class ColonScene:
             if world.hand else None
         self.steer = InspectSteering(self.sim, head='follow', speed=speed, hand=hand)
         self.steer.reset()
+        if shape is not None:
+            self._settle()
         self.lesions.place(rng, self.camera.view.wall_rgba[:3], lesions, kinds)
         self.locator = WallLocator(self.phantom, cfg['tip_camera'].get('fovy', 100.0))
         self.start = self.progress()
@@ -408,6 +423,19 @@ class ColonScene:
         return int(np.argmax(n)) if len(n) and max(n) > 0 else None
 
     # ------------------------------------------------------- inside
+    def _settle(self, seconds=0.6):
+        """Bring the magnets in slowly while the hand grips the string. Switching the whole field on at
+        once can whip a tip that is not yet lined up back out of the entry."""
+        sim, m = self.sim, self.sim.model
+        full, grip = sim.moment, m.actuator_forcerange[0].copy()
+        m.actuator_forcerange[0] = (-InspectSteering.HAND_FORCE, InspectSteering.HAND_FORCE)
+        n = int(seconds * self.CONTROL_HZ)
+        for i in range(n):
+            sim.moment = full * (i + 1) / n
+            sim.step(1.0 / self.CONTROL_HZ)
+        sim.moment, m.actuator_forcerange[0] = full, grip
+        sim.insertion_target = sim.insertion
+
     def _aim(self, place):
         from .colon_lesions import wall_point
         if place.ring:

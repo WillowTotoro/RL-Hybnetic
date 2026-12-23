@@ -1,7 +1,15 @@
-"""Find the way ahead in one tip-camera image: the opening is the deep, dark part of the picture.
+"""Find the way ahead in one tip-camera image: the opening is the far part of the picture.
 
-The LED sits next to the camera, so what is near is bright and what is far is dark. No training and
-no knowledge of the tube. Any object with the same `find(image) -> Opening` can replace it.
+The LED sits next to the camera. In clear or dark fluid, near is bright and far is dark. In milky
+or bloody fluid the light comes back from the fluid itself, so far takes the colour of the fluid
+and can be the brightest part. Three cues, each a map that is low where the wall is far:
+
+* dark:  brightness
+* pale:  how strongly coloured it is (tissue is pink; milky fluid is not)
+* tint:  how close its hue is to that of the near wall
+
+The cue that gives the clearest opening wins. No training and no knowledge of the tube. Any object
+with the same `find(image) -> Opening` can replace it.
 
     MUJOCO_GL=egl python -m hybnetic_sim.opening --frames 1000      # error on random tip poses
 """
@@ -23,15 +31,18 @@ class Opening:
     confidence: float          # 0 = nothing that looks like an opening, 1 = clear
     size: float                # fraction of the image
     exit: float = 0.0          # fraction of the image that is daylight from an open end
+    cue: str = ''              # which cue found it
 
 
 class OpeningFinder:
     """`fovy` in degrees. The LED is weaker off its axis; `led_exponent` undoes that shading
     (on the bench: photograph a white card once and fit it)."""
 
-    def __init__(self, fovy=100.0, led_exponent=1.0, blur=0.03, level=0.30):
+    def __init__(self, fovy=100.0, led_exponent=1.0, blur=0.03, level=0.30,
+                 cues=('dark', 'pale', 'tint')):
         self.tan = math.tan(math.radians(0.5 * fovy))
         self.led_exponent, self.blur, self.level = led_exponent, blur, level
+        self.cues = cues
         self._flat = None
 
     def _flat_field(self, shape):
@@ -42,25 +53,70 @@ class OpeningFinder:
             self._flat = ((1 + x[None] ** 2 + y[:, None] ** 2) ** (0.5 * self.led_exponent)).astype(np.float32)
         return self._flat
 
+    TRUST = dict(dark=0.6, pale=1.0, tint=1.0)          # dark misleads in milky fluid, so it must be clearer to win
+
     def find(self, image):
-        h, w = image.shape[:2]
         rgb = cv2.GaussianBlur(image, (0, 0), 1.0)
         daylight = self._daylight(rgb)
-        g = rgb.max(2).astype(np.float32) * self._flat_field((h, w))
+        found = [getattr(self, f'_{c}')(image, rgb, daylight) for c in self.cues]
+        o = max(found, key=lambda o: self.TRUST[o.cue] * o.confidence)
+        o.exit = float(daylight.mean())
+        return o
+
+    # ------------------------------------------------------------- cues
+    def _dark(self, image, rgb, daylight):
+        g = rgb.max(2).astype(np.float32) * self._flat_field(rgb.shape[:2])
         g[daylight] = 0.0                                   # the open end is as far as one can see
+        return self._lowest(g, 'dark')
+
+    def _pale(self, image, rgb, daylight):
+        rgb = cv2.GaussianBlur(image, (0, 0), 1.5)
+        g = (rgb.max(2) - rgb.min(2)).astype(np.float32) * self._flat_field(rgb.shape[:2])
+        g[self._glare(rgb)] = np.percentile(g, 90)          # glare is white too, but near
+        g[daylight] = 0.0
+        return self._lowest(g, 'pale')
+
+    def _tint(self, image, rgb, daylight):
+        """Hue against the hue where the picture has edges: detail is only visible on near wall."""
+        rgb = cv2.GaussianBlur(image, (0, 0), 2.0).astype(np.float32)
+        ok = ~self._glare(rgb)
+        if ok.mean() < 0.05:
+            return Opening(0.5, 0.5, 0.0, 0.0, cue='tint')
+        hue = rgb[..., :2] / np.maximum(rgb.sum(2), 30.0)[..., None]
+        edges = sum(np.abs(cv2.Sobel(rgb, cv2.CV_32F, i, 1 - i)).max(2) for i in (0, 1))
+        k = max(3, int(0.1 * len(rgb)) | 1)
+        edges = cv2.blur(edges, (k, k))
+        wall = np.median(hue[ok & (edges >= np.percentile(edges[ok], 80))], axis=0)
+        d = np.linalg.norm(hue - wall, axis=2) * (rgb.max(2) > 20) * ok
+        top = float(np.percentile(d, 99))
+        if top < self.HUE[0]:
+            return Opening(0.5, 0.5, 0.0, 0.0, cue='tint')
+        o = self._lowest(((1.05 * top - d).clip(0) * 200.0 / top).astype(np.float32), 'tint')
+        o.confidence *= min(1.0, (top - self.HUE[0]) / (self.HUE[1] - self.HUE[0]))
+        return o
+
+    HUE = (0.02, 0.05)                                      # hue differences that are noise / certainly real
+
+    @staticmethod
+    def _glare(rgb):
+        return cv2.dilate((rgb.max(2) >= 245).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+
+    def _lowest(self, g, cue):
+        """The clearest low patch of the map g, and how much it looks like an opening."""
+        h, w = g.shape
         g = cv2.GaussianBlur(g, (0, 0), self.blur * h)      # thin shadows behind folds vanish
         lo, hi = float(np.percentile(g, 1)), float(np.percentile(g, 60))
         contrast = (hi - lo) / max(hi, 1.0)
         n, lab, stats, _ = cv2.connectedComponentsWithStats((g < lo + self.level * (hi - lo)).astype(np.uint8))
         if n < 2:
-            return Opening(0.5, 0.5, 0.0, 0.0)
+            return Opening(0.5, 0.5, 0.0, 0.0, cue=cue)
         depth = np.clip(lo + self.level * (hi - lo) - g, 0, None)
         k = 1 + int(np.argmax([depth[lab == i].sum() for i in range(1, n)]))
         blob = lab == k
         weight = depth * blob
         total = float(weight.sum())
         if total <= 0:
-            return Opening(0.5, 0.5, 0.0, 0.0)
+            return Opening(0.5, 0.5, 0.0, 0.0, cue=cue)
         v, u = np.indices((h, w))
         u, v = float((u * weight).sum() / total + 0.5) / w, float((v * weight).sum() / total + 0.5) / h
         size = float(blob.mean())
@@ -78,7 +134,7 @@ class OpeningFinder:
         solid = stats[k, cv2.CC_STAT_AREA] / max(bw * bh, 1)
         conf = (ramp(contrast, 0.20, 0.45) * ramp(closed, 0.3, 0.9) * ramp(solid, 0.15, 0.5) * ramp(thin, 0.15, 0.4)
                 * ramp(-size, -0.5, -0.3))
-        return Opening(u, v, conf, size, float(daylight.mean()))
+        return Opening(u, v, conf, size, cue=cue)
 
     @staticmethod
     def _daylight(rgb):

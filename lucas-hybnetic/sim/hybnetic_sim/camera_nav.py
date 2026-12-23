@@ -30,7 +30,9 @@ import numpy as np
 
 from .colon_demo import UP
 from .colon_scene import ColonScene, InspectSteering, World
+from .colon_shapes import random_shape
 from .opening import Opening, OpeningFinder
+from .spotter import sample_view
 
 
 @dataclass
@@ -38,7 +40,7 @@ class NavConfig:
     look_hz: float = 10.0
     see: float = 0.35              # confidence that counts as seeing the opening
     turn: float = 0.35             # share of the way the heading moves to the opening per look
-    way_back: float = math.radians(70.0)   # further than this off its last 10 mm of travel is not ahead
+    way_back: float = math.radians(75.0)   # further than this off its last 20 mm of travel is not ahead
     stuck_after: float = 6.0       # s without moving although it "sees" the opening: do not trust the view
     lost_after: float = 0.6        # s without an opening before recovery starts
     back: float = 0.006            # m to pull back, times the number of tries
@@ -75,13 +77,16 @@ class CameraSteering(InspectSteering):
         h = (1 - share) * self.heading + share * direction
         self.heading = h / np.linalg.norm(h)
 
-    def way_at(self, s, over=0.010):
+    def way_at(self, s, over=0.020):
         """Direction it really travelled over the `over` metres up to distance s. This is what tells
-        ahead from back, because a wrong heading does not move the tip far."""
-        a = min(self.trail, key=lambda t: abs(t[0] - (s - over)))[1]
-        b = min(self.trail, key=lambda t: abs(t[0] - s))[1]
-        d = np.linalg.norm(b - a)
-        return (b - a) / d if d > 0.5 * over else self.entry
+        ahead from back, because a wrong heading does not move the tip far. Before the start it came
+        straight in; without that, settling sideways at the entry would look like the way."""
+        def at(q):
+            s0, p0 = self.trail[0]
+            return p0 + (q - s0) * self.entry if q < s0 else min(self.trail, key=lambda t: abs(t[0] - q))[1]
+        d = at(s) - at(s - over)
+        n = np.linalg.norm(d)
+        return d / n if n > 0.4 * over else self.entry
 
     def rejoin(self):
         """Take over again after another driver moved the tip."""
@@ -93,10 +98,9 @@ class CameraSteering(InspectSteering):
 
 
 def restart(steer):
-    """Forget speed and slack history, so a driver can take over in the middle of a run."""
+    """Forget the speed history, so a driver can take over in the middle of a run."""
     steer.history, steer.level, steer.stuck_at, steer.ref_sign, steer.family = [], 0.0, None, 0, None
-    if steer.hand:
-        steer.offset = steer.sim.insertion - steer._pose()[1]
+    steer._pose()                                         # a CameraSteering notes where it starts
 
 
 class Navigator:
@@ -197,7 +201,7 @@ class Navigator:
 
 
 class BlindNavigator(Navigator):
-    """For comparison: no camera, just on in the direction of the last 10 mm. The tube does the steering."""
+    """For comparison: no camera, just on in the direction of the last 20 mm. The tube does the steering."""
 
     def tick(self):
         self.image, _ = self.robot.look()
@@ -247,24 +251,44 @@ class CameraColonScene(ColonScene):
         self._use(self.by_map)
         return super().approach(place, standoff, seconds)
 
-    def hold(self, place, seconds):
+    def hold(self, place, seconds, **kw):
         self._use(self.by_map)
-        super().hold(place, seconds)
+        super().hold(place, seconds, **kw)
 
     def problem(self):
         return super().problem() or ('lost the way: asks a person' if self.nav.mode == 'ask' else None)
 
 
 # ------------------------------------------------------------------ runs
-def run_one(seed, driver='camera', vary=True, murky=0.0, lesions=None, fog=True, seconds=90.0, video=None, nav=None):
-    """One pass. Everything except `driver` is the same for the same seed."""
+# Colour of the light that comes back from the fluid itself, for a brightness of 1. Guesses, not measured.
+FLUIDS = dict(clear=None, dark=None, milky=(1.0, 0.95, 0.88), bloody=(1.0, 0.30, 0.22))
+
+
+def fluid_view(rng, fluid='clear', sight=None):
+    """Random wall colour and light, seen through `fluid`. Clear and dark fluid send almost no light back."""
+    view = sample_view(rng, 0.0)
+    if sight:
+        view.fog_start, view.fog_end = 0.2 * sight, sight
+    if FLUIDS[fluid]:
+        view.fog_rgb = tuple(rng.uniform(0.25, 0.5) * np.array(FLUIDS[fluid]))
+    return view
+
+
+def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, lesions=None, seconds=150.0,
+            video=None, nav=None):
+    """One pass. Everything except `driver` is the same for the same seed.
+
+    fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
+    unseen: a random colon shape, one per seed, instead of the phantom."""
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
+    view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
+    shape = random_shape(seed) if unseen else None
     if driver == 'map':
-        scene = ColonScene(world, rng, lesions=lesions, murky=murky)
+        scene = ColonScene(world, rng, lesions=lesions, view=view, shape=shape)
     else:
-        scene = CameraColonScene(world, rng, nav, dict(camera=Navigator, blind=BlindNavigator)[driver], fog,
-                                 lesions=lesions, murky=murky)
+        scene = CameraColonScene(world, rng, nav, dict(camera=Navigator, blind=BlindNavigator)[driver],
+                                 lesions=lesions, view=view, shape=shape)
     rec, why, reach, best_t, off, modes = None, 'time limit', 0.0, 0.0, [], {}
     if video:
         from .nav_video import NavVideo
@@ -298,7 +322,7 @@ def run_one(seed, driver='camera', vary=True, murky=0.0, lesions=None, fog=True,
     out = dict(seed=seed, driver=driver, outcome=why, reached_mm=round(1e3 * reach, 1),
                tube_mm=round(1e3 * scene.total, 1), seconds=round(scene.time, 1),
                magnet=f'{world.magnet_shape} {world.magnet_mm[0]:.1f}x{world.magnet_mm[1]:.1f}',
-               friction=round(world.friction, 2))
+               friction=round(world.friction, 2), **(shape.describe() if shape else {}))
     if driver != 'map':
         out.update(heading_error_deg=round(float(np.median(off)), 1), recoveries=scene.nav.recoveries,
                    modes=modes, odometer_mm=round(1e3 * scene.by_camera.s, 1))
@@ -328,13 +352,16 @@ def main():
     ap.add_argument('--seed', type=int, default=0, help='first seed')
     ap.add_argument('--runs', type=int, default=1)
     ap.add_argument('--workers', type=int, default=os.cpu_count())
-    ap.add_argument('--murky', type=float, default=0.0, help='chance of a cloudy fluid per run')
+    ap.add_argument('--unseen', action='store_true', help='a random colon shape for each seed, not the phantom')
+    ap.add_argument('--fluid', choices=FLUIDS, default='clear')
+    ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
-    ap.add_argument('--seconds', type=float, default=90.0)
+    ap.add_argument('--seconds', type=float, default=150.0)
     ap.add_argument('--video')
     ap.add_argument('--out', help='write the rows and the summary here (json)')
     a = ap.parse_args()
-    kw = dict(driver=a.driver, vary=not a.nominal, murky=a.murky, seconds=a.seconds)
+    kw = dict(driver=a.driver, vary=not a.nominal, sight=a.sight and a.sight / 1e3, fluid=a.fluid, unseen=a.unseen,
+              seconds=a.seconds)
     if a.runs == 1:
         print(json.dumps(run_one(a.seed, video=a.video, **kw), indent=1))
         return

@@ -168,3 +168,39 @@ def test_plugs_into_the_inspection_loop():
     assert ins.outcome == 'time limit' and scene.progress() > start + 0.005
     assert scene.steer is scene.by_camera and {r['phase'] for r in ins.log} == {'explore'}
     scene.close()
+
+
+def foggy_tunnel(fluid, u=0.6, v=0.45, size=128):
+    """Pink wall with ridges that fades into the colour of the fluid towards (u, v)."""
+    y, x = (np.indices((size, size)) + 0.5) / size
+    far = np.exp(-(np.hypot(x - u, y - v) / 0.22) ** 2)[..., None]
+    ridges = 25 * np.sin(40 * np.hypot(x - u, y - v))
+    near = (200 - 60 * np.hypot(x - 0.5, y - 0.5) + ridges)[..., None] * np.array([1.0, 0.68, 0.62])
+    noise = np.random.default_rng(0).normal(0, 3, (size, size, 3))
+    return np.clip((1 - far) * near + far * np.array(fluid) + noise, 0, 255).astype(np.uint8)
+
+
+@pytest.mark.parametrize('fluid', [(40, 40, 45), (185, 180, 172), (175, 75, 60)])
+def test_finds_the_way_in_dark_milky_and_bloody_fluid(fluid):
+    o = OpeningFinder().find(foggy_tunnel(fluid))
+    assert o.confidence > 0.35 and math.hypot(o.u - 0.6, o.v - 0.45) < 0.08
+
+
+def test_random_shapes_differ_and_stay_free():
+    from hybnetic_sim.colon_shapes import _free, random_shape
+    shapes = [random_shape(s) for s in range(6)]
+    assert len({round(s.length, 4) for s in shapes}) == 6
+    for s in shapes:
+        d = s.describe()
+        assert _free(s.line, s.bore, 0.006) and d['tightest_bend_mm'] > 25 and min(f[0] for f in s.folds) > 0.02
+    assert np.array_equal(random_shape(3).line, shapes[3].line)
+
+
+def test_the_tip_stays_put_when_a_run_starts_in_a_new_shape():
+    from hybnetic_sim.colon_shapes import random_shape
+    scene = CameraColonScene(World.sample(np.random.default_rng(42)), np.random.default_rng(42), lesions=0,
+                             shape=random_shape(42))
+    assert 0.012 < scene.progress() < 0.022 and scene.total == pytest.approx(random_shape(42).length, abs=0.002)
+    scene.explore(2.0)
+    assert scene.progress() > scene.start + 0.01
+    scene.close()

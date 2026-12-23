@@ -46,7 +46,8 @@ class VideoWriter:
         self.cam = mujoco.MjvCamera()
         x = sim.info['phantom'].route_line('colon')[0][:, 0]
         self.cam.lookat[:] = [0.5 * (x.min() + x.max()), 0.0, 0.5 * (z.min() + z.max())]
-        self.cam.distance = 1.22 * (z.max() - z.min() + 0.03) * 0.75
+        # Far enough for the whole tube, which may be wider than it is long.
+        self.cam.distance = 1.22 * 0.75 * max(z.max() - z.min() + 0.03, (x.max() - x.min() + 0.05) * self.W / self.H)
         self.near = mujoco.MjvCamera()
         self.near.distance = 0.085
         self.ready = True
