@@ -535,3 +535,49 @@ hand, LED, wall colour and camera noise.
   branching tube with another magnet.
 - **Mild fog only.** See above. The fluid in the pictures and the fluid that slows the tip are set separately.
 - Lesions are painted shapes without contact. Walls are rigid.
+
+## Real motor speed (2026-12-23)
+
+Until now the simulated magnets turned at up to 60-220 deg/s, whatever the command. The Hybnetic computer runs a PID
+with an acceleration limit, which is slower the nearer the target is (`motors.py`, from `can_runtime.py`,
+`el6_prefs.json` and `el6_canopen_node.py`). **These are the settings in the code, not measured on the motors.**
+Random robots get all speeds times 0.8-1.2.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_loop --seed 3 --motors real
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_sweep --runs 20 --medium fog --motors real
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --unseen --motors real
+
+The default is still `--motors flat`, which gives exactly the runs it gave before. In Python: `World(motors='real')` or
+`World.sample(rng, motors='real')`. A seed gives the same robot, lesions and lighting with either.
+
+With the old steering the magnets never caught up: while they were still turning, the steering asked for more pull and
+declared the tip stuck, which sent them somewhere else again. With the real motors `InspectSteering` now
+
+- does not pull harder or call the tip stuck while a magnet is more than 20 deg from where it should be (4 s at most);
+- sends the target up to 45 deg ahead of the magnet, and twice as far as needed close to the goal;
+- is more patient before and during a retry (`SLOW`).
+
+Driving through the phantom by the known centreline, no pictures, 20 robots not used for tuning (seeds 1200-1219):
+
+| Motors, steering | Reached the end | Median time | Barely moving (< 2 mm/s) | Median top speed |
+|---|---|---|---|---|
+| Flat, as before | 20 of 20 | 20 s | 30 % | 144 mm/s |
+| Real, old steering | 19 of 20 | 48 s | 69 % | 118 mm/s |
+| Real, new steering | 20 of 20 | 21 s | 32 % | 78 mm/s |
+
+The whole inspection loop in fog, 12 fresh robots (seeds 1300-1311, 26 lesions; too few to separate the rows):
+
+| Motors | Reached the end | Lesions reported | Needless questions | Median time |
+|---|---|---|---|---|
+| Flat | 12 of 12 | 25 of 26 | 1 | 59 s |
+| Real | 12 of 12 | 24 of 26 | 2 | 67 s |
+
+**Still weak with the real motors**
+
+- **An arm that stays still**, as in the Hybnetic code: 7 of 12 robots reached the end (seeds 1200-1211), 9 of 12 with
+  flat motors, and 12 of 12 with real motors when the arm follows the tip. Two of the five were simulation faults.
+- **Driving by the camera in unknown colons**: 5 of 8 with real motors, 8 of 8 with flat (seeds 1400-1407). Giving the
+  camera driver 2.5 times as long before it gives up or looks around did not help. Cause not found yet.
+
+A 45 deg lead means that a magnet turns that much further, and more with the overshoot, if commands stop. With 30 deg the
+drive took 26 s instead of 20 s on 8 robots (seeds 1100-1107, also used for tuning). The tip still jumps off folds far above the 10 mm/s target.

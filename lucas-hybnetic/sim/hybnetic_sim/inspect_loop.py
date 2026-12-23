@@ -429,15 +429,15 @@ def write_log(inspector, out):
 
 
 def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
-            unsure=0.2, cfg=None, log=True, medium='clear', driver='map', shape=None):
+            unsure=0.2, cfg=None, log=True, medium='clear', driver='map', shape=None, motors='flat'):
     """driver: 'map' knows the tube, 'camera' does not. shape: None (the phantom), 'random' or 'winding',
-    another colon for every seed."""
+    another colon for every seed. motors: 'real' = the control loop of the Hybnetic computer (motors.py)."""
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
-    world = World.sample(rng) if vary else World()
+    world = World.sample(rng, motors=motors) if vary else World(motors=motors)
     kw = dict(lesions=lesions, medium=medium)
     if shape:
         from .colon_shapes import random_shape
@@ -487,10 +487,12 @@ def main():
     ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
     ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
+    ap.add_argument('--motors', default='flat', choices=('flat', 'real'), help='real: as slow as the Hybnetic motor settings')
     ap.add_argument('--video', action='store_true')
     a = ap.parse_args()
     res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
-                  str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, driver=a.driver, shape=a.shape)
+                  str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, driver=a.driver, shape=a.shape,
+                  motors=a.motors)
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))
 
