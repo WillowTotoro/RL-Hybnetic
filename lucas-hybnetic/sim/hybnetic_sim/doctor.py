@@ -9,12 +9,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .colon_lesions import FINDINGS, NAMES
+from .colon_lesions import FINDINGS, HELD_OUT, NAMES
 
 KIND_WORDS = {
     'bump': r'bumps?|polyps?|raised|lumps?|nodules?|growths?',
     'rough': r'rough\w*|ulcer\w*|textured?|granular|uneven',
     'narrowing': r'narrow\w*|stenosis|strictures?|constrict\w*|tight\w*',
+    # Findings the spotter never learned: only a checker such as Qwen can look for them.
+    'bleeding': r'bleed\w*|haemorrhag\w*|hemorrhag\w*',
+    'mass': r'mass(?:es)?|tumou?rs?|cancer\w*|carcinoma\w*|malignan\w*',
 }
 NOT_A_FINDING = r'folds?|normal|nothing|healthy|stains?|blood|bubbles?|debris|red spot|discolou?r\w*|artefacts?|artifacts?'
 CLOSER = r"closer|zoom|look again|another look|second look|can'?t (?:tell|see)|cannot (?:tell|see)|not sure|unsure|unclear|blurry|dark"
@@ -71,7 +74,7 @@ def parse_reply(text):
 def parse_instruction(text):
     """What to look for, from the sentence that starts the run. No lesion named = all of them."""
     said = [c for c in _clauses(text or '') if not _has(NO, c)]
-    kinds = tuple(k for k in FINDINGS if any(_has(KIND_WORDS[k], c) for c in said))
+    kinds = tuple(k for k in FINDINGS + HELD_OUT if any(_has(KIND_WORDS[k], c) for c in said))
     return kinds or FINDINGS
 
 
@@ -89,7 +92,7 @@ class SimDoctor:
     def answer(self, question, image, robot_kind, truth, attempt):
         if attempt == 0 and self.rng.random() < self.unsure:
             return self._say("I can't tell from here, move closer.", 'Not sure. Take another look from closer.')
-        if truth not in FINDINGS:
+        if truth not in FINDINGS + HELD_OUT:
             what = 'a red stain' if truth == 'decoy' else 'a normal fold'
             return self._say(f"No, that's {what}. Carry on.", f'Ignore it, {what}.')
         if truth == robot_kind:
