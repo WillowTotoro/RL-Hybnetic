@@ -1,0 +1,44 @@
+# Defaults for policy_controller. Every value here is also the in-code default;
+# copy this file and pass params_file:=... to tune. task/policy/policy_params
+# come from launch arguments.
+policy_controller:
+  ros__parameters:
+    control_rate: 10.0          # Hz policy tick
+    mode_poll_rate: 5.0         # Hz polling of /control_mode 'mode'
+
+    # Calibration (rotating task) — must match the tracker
+    px_per_m: 2611.5
+    oct_cx: 508.0
+    oct_cy: 494.0
+    workspace_y: 0.135
+
+    # Watchdog
+    pose_timeout: 0.5           # s; stale tracker pose -> stop
+    target_timeout: 0.0         # s; 0 = targets never expire (set >0 for streaming planners)
+    status_timeout: 1.0         # s; control_mode 'mode' freshness
+    max_compute_time: 0.05      # s; policy.act() budget per tick
+    max_overruns: 3             # consecutive overruns -> FAULT
+
+    # Hard caps applied to every policy action
+    omega_max: 1.0              # rad/s
+    B_mag_max: 0.02             # T
+    torque_max: 0.0002          # N m (tip; control_mode clamps to tip.torque_max too)
+
+    # Joystick takeover (/joy). Defaults: sticks 0/1 for rotating, axis 2 for tip.
+    joy_timeout: 0.5
+    joy_takeover_threshold: 0.5 # |axis| above this grabs control; <= 0 disables
+    joy_takeover_button: -1     # button index that grabs control; -1 disables
+
+    # Joystick teleop while the human has control (rotating task only)
+    teleop_enabled: true
+    teleop_axis_x: 0
+    teleop_axis_y: 1
+    teleop_sign_x: -1.0
+    teleop_sign_y: 1.0
+    teleop_deadband: 0.1
+    teleop_omega_max: 0.5       # rad/s at full stick
+
+    # Tip task: control_mode parameter writes
+    tip_param_rate: 20.0        # Hz max write rate
+    tip_angle_tolerance: 0.001  # rad; smaller changes are not re-sent
+    tip_torque_tolerance: 1.0e-7

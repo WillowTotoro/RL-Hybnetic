@@ -41,6 +41,7 @@ the interesting control problem is entirely in the 5 magnetic actuators (4 magne
 | `hybnetic_description` | URDF/xacro + meshes for KR210 + REGO head. |
 | `hybnetic_interfaces` | Custom ROS messages shared across the stack. |
 | `hybnetic_position_control` | Closed-loop pixel-space → rotating-field-command controller (drives the capsule to a target). |
+| `hybnetic_policy_control` | Pluggable drop-in for the position controller (rotating) and a tip-angle driver (tip_control): swappable policy (default P/PI), watchdog, panel/joystick takeover. See its README. |
 | `hybnetic_tracking` | Camera capture + capsule-robot tracking (Basler and FLIR backends). |
 | `hybnetic_probelocalization` | Offline local DLS probe position estimator and `record_csv` Arduino/ROS snapshot recorder. Live estimation is not wired to ROS yet; see the package README. |
 | `hybnetic_visualization` | RViz marker arrows for desired/actual field and achieved force. |
@@ -67,6 +68,7 @@ name the node was launched under), and its role.
 | `hybnetic_tracking` | `flir_tracker` | `flir_tracker` | FLIR Blackfly S capture + HSV red-segmentation tracking fused in one process — the alternate camera/tracking path. |
 | `hybnetic_tracking` | `viewer` | *(not a ROS node)* | Standalone camera viewer for bring-up, no ROS involved. |
 | `hybnetic_position_control` | `position_controller` | `position_controller` | Closes the locomotion loop: tracked pose + target → rotation axis / omega / field magnitude commands consumed by `control_mode`'s rotating mode. |
+| `hybnetic_policy_control` | `policy_controller` | `policy_controller` | Same loop with a swappable `Policy` (P by default, RL/LLM-ready), a watchdog (stale pose/target/mode, policy errors and overruns) and human takeover; `task:=tip` drives tip_control via its parameters instead. Launched by bringup with `position_control:=true controller:=policy`; never alongside `position_controller`. |
 | `hybnetic_control_panel` | `control_panel` | `control_panel` | The operator GUI — see §10. |
 | `hybnetic_characterization` | `characterization` | `characterization` | Bench sweep tool + TLV493D reader used to generate field-model calibration data — see §9. |
 | `hybnetic_probelocalization` | `record_csv` | `probe_csv_recorder` | Records Arduino probe samples, measured joint angles, measured/commanded current and supplied orientation to CSV for offline estimation. No actuator commands. |
@@ -117,7 +119,10 @@ from any existing diagram — there wasn't one).
 | `/hybnetic/omega` | `std_msgs/Float64` | `position_controller` | `control_mode`, `control_panel` (display) | Target angular speed for rotating mode. |
 | `/hybnetic/B_mag` | `std_msgs/Float64` | `position_controller`, `control_panel` | `control_mode`, `control_panel` (echo) | Target field magnitude; either driven by the position controller or set manually from the GUI. |
 | `/hybnetic/position_target` | `geometry_msgs/Pose2D` | `control_panel` | `position_controller` | Pixel-space target the operator sets for the capsule to roll toward. |
-| `/hybnetic/position_enabled` | `std_msgs/Bool` | `control_panel` | `position_controller` | Enables/disables the closed position-control loop. |
+| `/hybnetic/position_enabled` | `std_msgs/Bool` | `control_panel` | `position_controller`, `policy_controller` | Enables/disables the closed position-control loop. |
+| `/hybnetic/policy/override` | `std_msgs/Bool` | `control_panel` (Policy row, HALT, E-stop) | `policy_controller` | True = human has control; the policy stops and stays out until handed back. |
+| `/hybnetic/policy/status` | `std_msgs/String` | `policy_controller` | `control_panel` | `STATE \| reason \| policy` (DISABLED/WAITING/ACTIVE/HUMAN/FAULT). |
+| `/hybnetic/policy/enabled`, `/hybnetic/policy/tip_target` | `std_msgs/Bool`, `std_msgs/Float64` | external (planner, CLI) | `policy_controller` (`task:=tip`) | Enable + target angle [rad] for the tip task. |
 
 ### Tracking
 
