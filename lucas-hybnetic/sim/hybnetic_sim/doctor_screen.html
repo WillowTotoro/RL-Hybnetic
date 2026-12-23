@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybnetic inspection</title>
+<style>
+:root {
+  --ground: #e6eaec; --panel: #fbfcfc; --line: #c9d1d5; --ink: #17242b; --soft: #55666f;
+  --act: #0d5470; --act-ink: #fff; --ask: #fff1cf; --ask-line: #d79a1e; --stop: #b3261e; --good: #1f7a4d;
+  --north: #c8372d; --south: #35619f;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 16px/1.4 system-ui, "Segoe UI", Roboto, sans-serif; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 9px 14px; min-height: 42px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--soft); }
+button:disabled { opacity: .45; cursor: default; }
+button.main { background: var(--act); border-color: var(--act); color: var(--act-ink); font-weight: 600; }
+:focus-visible { outline: 3px solid #4aa3c7; outline-offset: 2px; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.soft { color: var(--soft); }
+.num { font-variant-numeric: tabular-nums; }
+
+header { display: flex; align-items: center; gap: 20px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+#status { font-size: 20px; font-weight: 600; min-width: 9.5em; }
+#way { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; }
+#way .bar { flex: 1; max-width: 260px; height: 8px; border-radius: 4px; background: var(--ground); overflow: hidden; }
+#way .bar i { display: block; height: 100%; width: 0; background: var(--act); }
+#link { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 1.3; max-width: 430px; }
+#link b::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #8b989e; }
+#link.connecting b::before { background: var(--ask-line); }
+#link.on b::before { background: var(--good); }
+#link button { white-space: nowrap; }
+#stop { background: var(--stop); border-color: var(--stop); color: #fff; font-weight: 700; padding: 9px 30px; }
+#real { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 8px 16px; background: var(--ask); border-bottom: 1px solid var(--ask-line); }
+#measured.old { color: var(--stop); font-weight: 600; }
+#banner { padding: 10px 16px; background: var(--stop); color: #fff; font-weight: 600; }
+
+main { display: grid; gap: 12px; padding: 12px; grid-template-columns: minmax(290px, 340px) minmax(0, 1fr) minmax(280px, 24vw); align-items: start; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+section > .head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 10px 12px; }
+.column { display: grid; gap: 12px; min-width: 0; }
+
+#task form, #ask { padding: 0 12px 12px; display: grid; gap: 10px; }
+textarea, input[type=text] { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 9px 10px; background: #fff; }
+textarea { resize: vertical; min-height: 64px; }
+#reads { margin: 0; font-size: 15px; }
+#ask { background: var(--ask); border-top: 4px solid var(--ask-line); padding-top: 12px; }
+#ask .view { width: 100%; max-width: 230px; aspect-ratio: 1; justify-self: center; border-radius: 6px; overflow: hidden; }
+#ask:not([hidden]) ~ #log { max-height: 130px; }
+#talk { scroll-margin-top: 110px; }
+#ask p { margin: 0; font-weight: 600; }
+#ask .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#ask .other { display: grid; gap: 6px; }
+#ask .other div { display: flex; flex-wrap: wrap; gap: 6px; }
+#ask .other button { padding: 6px 10px; }
+#ask .say { display: flex; gap: 8px; }
+#log { list-style: none; margin: 0; padding: 4px 12px 12px; display: grid; gap: 8px; max-height: 300px; overflow-y: auto; }
+#log li { padding: 7px 10px; border-radius: 8px; background: var(--ground); justify-self: start; max-width: 94%; font-size: 15px; overflow-wrap: anywhere; }
+#log li.doctor { background: var(--act); color: var(--act-ink); justify-self: end; }
+
+.view { position: relative; background: #1b2226; }
+.view img { display: block; width: 100%; height: 100%; }
+.view svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.view .none { position: absolute; inset: 0; display: grid; place-items: center; color: #b6c2c8; text-align: center; padding: 20px; }
+#top { aspect-ratio: 860 / 540; } #eye { aspect-ratio: 1; }
+.foot { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 9px 12px; font-size: 15px; }
+#cue { font-weight: 700; }
+#cue.careful { color: var(--stop); }
+
+#magnets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 0 12px 12px; }
+#magnets figure { margin: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; }
+#magnets svg { width: 84px; height: 84px; }
+#magnets figcaption { font-size: 14px; color: var(--soft); min-width: 5.2em; }
+#magnets b { display: block; font-size: 21px; color: var(--ink); }
+
+#findings { list-style: none; margin: 0; padding: 0 12px 12px; display: grid; gap: 8px; }
+#findings li { display: grid; grid-template-columns: 62px 1fr; gap: 10px; align-items: center; }
+#findings img { width: 62px; height: 62px; border-radius: 5px; display: block; }
+#findings b { display: block; }
+#findings span.confirmed { color: var(--good); font-weight: 600; }
+#findings li.rejected { opacity: .6; }
+#saved { padding: 0 12px 12px; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+
+@media (max-width: 1080px) {
+  main { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .column.watch { grid-column: 1 / -1; grid-row: 1; }
+  header { flex-wrap: wrap; gap: 8px 14px; }
+  #link { order: 6; flex: 1 0 100%; max-width: none; justify-content: space-between; }
+}
+@media (max-width: 680px) {
+  main { grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  #way { order: 5; flex-basis: 100%; }
+  #status { flex: 1; min-width: 0; font-size: 18px; }
+  #magnets { grid-template-columns: repeat(2, 1fr); }
+  #magnets figure { flex-wrap: nowrap; gap: 8px; }
+  #magnets svg { width: 68px; height: 68px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div id="status" role="status">Connecting</div>
+  <div id="way" class="num"><div class="bar"><i></i></div><span></span></div>
+  <div id="link"><span><b>Hybnetic: not connected</b><br><span class="soft"></span></span><button id="connect" disabled>Connect to Hybnetic</button></div>
+  <button id="pause" disabled>Pause</button>
+  <button id="stop" disabled>Stop</button>
+</header>
+<div id="real" hidden>
+  <button id="steer">Let the robot steer</button>
+  <span class="num" id="measured"></span>
+  <span>Stop holds the magnets still. They still pull on the robot. <b>In an emergency, use the emergency stop at the rig.</b></span>
+</div>
+<div id="banner" role="alert" hidden></div>
+
+<main>
+  <div class="column">
+    <section id="task">
+      <div class="head"><h2>Task</h2></div>
+      <form>
+        <textarea id="text" aria-label="Task for the robot" maxlength="500" placeholder="For example: look for polyps and narrowings"></textarea>
+        <p id="reads" class="soft"></p>
+        <button class="main" id="start" disabled>Start inspection</button>
+      </form>
+    </section>
+    <section id="talk" hidden>
+      <div class="head"><h2>Conversation</h2></div>
+      <div id="ask" hidden>
+        <div class="view"><img alt="Tip camera picture the robot asks about"><svg viewBox="0 0 100 100" aria-hidden="true"></svg></div>
+        <p></p>
+        <div class="pair">
+          <button class="main" data-say="Yes, record it.">Yes, record it</button>
+          <button data-say="No, carry on.">No, carry on</button>
+          <button data-say="Move closer.">Look closer</button>
+          <button data-say="Move back.">Move back</button>
+        </div>
+        <div class="other"><span>It is something else:</span><div></div></div>
+        <form class="say"><input type="text" aria-label="Answer in your own words" maxlength="500" placeholder="Or answer in words"><button>Send</button></form>
+      </div>
+      <ul id="log"></ul>
+    </section>
+  </div>
+
+  <div class="column watch">
+    <section>
+      <div class="head"><h2>Robot tracking, from above</h2><span class="soft num" id="pace"></span></div>
+      <div class="view" id="top">
+        <img alt="Tracking video of the robot in the colon" hidden>
+        <svg viewBox="0 0 860 540" aria-hidden="true"></svg>
+        <div class="none">The tracking video starts with the task.</div>
+      </div>
+      <div class="foot num"><span>Person at the string: <span id="cue">nothing to do</span></span><span id="where" class="soft"></span></div>
+    </section>
+    <section>
+      <div class="head"><h2>Magnet angles</h2><span class="soft">Red is north, black mark is the command</span></div>
+      <div id="magnets" class="num"></div>
+    </section>
+  </div>
+
+  <div class="column">
+    <section>
+      <div class="head"><h2>Tip camera</h2><span class="soft" id="sees"></span></div>
+      <div class="view" id="eye">
+        <img alt="Picture from the camera at the robot's tip" hidden>
+        <svg viewBox="0 0 100 100" aria-hidden="true"></svg>
+        <div class="none">No picture yet.</div>
+      </div>
+    </section>
+    <section>
+      <div class="head"><h2>Findings</h2><span class="soft" id="count"></span></div>
+      <ul id="findings"></ul>
+      <p id="saved" class="soft"></p>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = q => document.querySelector(q);
+const KINDS = ['raised bump', 'rough patch', 'narrowing'];
+// Where each magnet sits around the tracking picture, in which +X is up and +Z is right.
+const PLACES = [[1, 'top right'], [2, 'top left'], [3, 'bottom right'], [4, 'bottom left']];
+const STATUS = { confirmed: 'Confirmed', rejected: 'You said no', unanswered: 'No clear answer, please review' };
+let now = null, question = 0;
+
+const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const post = (path, body = {}) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  .then(r => r.json()).catch(() => null);
+const setText = (q, t) => { const e = $(q); if (e.textContent !== t) e.textContent = t; };
+
+$('#magnets').append(...PLACES.map(([n, place]) => {
+  const f = make('figure', { id: 'm' + n });
+  f.innerHTML = `<svg viewBox="-50 -50 100 100" aria-hidden="true">
+    <circle r="47" fill="none" stroke="#c9d1d5" stroke-width="2"/>
+    <g class="now"><path d="M-36 0A36 36 0 0 1 36 0Z" fill="var(--north)"/><path d="M-36 0A36 36 0 0 0 36 0Z" fill="var(--south)"/>
+      <path d="M0 -29L6 -17H-6Z" fill="#fff"/></g>
+    <g class="target"><path d="M0 -38L5 -49H-5Z" fill="var(--ink)"/></g></svg>
+    <figcaption>Magnet ${n}<b>–</b>${place}</figcaption>`;
+  return f;
+}));
+$('#ask .other div').append(...KINDS.map(k => make('button', { textContent: k[0].toUpperCase() + k.slice(1) })));
+
+// The connection to the real magnets.
+function hybnetic(l) {
+  const up = l.state === 'on' || l.state === 'connecting';
+  $('#link').className = l.state;
+  setText('#link b', `Hybnetic: ${{ on: 'connected', connecting: 'connecting' }[l.state] || 'not connected'}`);
+  setText('#link .soft', l.text);
+  $('#connect').disabled = false;
+  setText('#connect', up ? 'Disconnect' : 'Connect to Hybnetic');
+  $('#real').hidden = l.state !== 'on';
+  $('#steer').disabled = false;
+  setText('#steer', l.in_control ? 'Take back control' : 'Let the robot steer');
+  const old = !l.angles || l.age > 0.5;
+  $('#measured').className = old ? 'old' : '';
+  setText('#measured', !l.angles ? 'No measured magnet angles' : 'Real magnets 1 to 4: ' + l.angles.map(a => `${Math.round(a)}°`).join(', ') +
+    (old ? ` (old, ${l.age.toFixed(1)} s ago)` : ''));
+}
+
+function draw(s) {
+  now = s;
+  const f = s.frame, held = s.running && s.paused;
+  setText('#status', s.paused && s.running ? 'Paused' : s.status);
+  $('#pause').disabled = !s.running;
+  setText('#pause', s.paused && s.running ? 'Continue' : 'Pause');
+  $('#task').hidden = s.running;
+  $('#talk').hidden = !s.log.length;
+  $('#start').disabled = s.running;
+  setText('#start', s.log.length ? 'Start another inspection' : 'Start inspection');
+
+  $('#stop').disabled = !s.running && s.link.state !== 'on';
+  hybnetic(s.link);
+
+  const q = s.question;
+  $('#ask').hidden = !q;
+  if (q && q.number !== question) {
+    $('#ask img').src = '/picture/' + q.picture;
+    $('#ask svg').innerHTML = marks(q.seen);
+    $('#ask p').textContent = q.text;
+    $('#ask input').value = '';
+    if (matchMedia('(max-width: 1080px)').matches) $('#talk').scrollIntoView();
+  }
+  question = q ? q.number : 0;
+
+  const log = $('#log');
+  if (log.children.length > s.log.length) log.replaceChildren();
+  const had = log.children.length;
+  s.log.slice(had).forEach(m => log.append(make('li', { className: m.who, textContent: m.text })));
+  if (s.log.length > had) log.scrollTop = log.scrollHeight;
+
+  const list = JSON.stringify([s.findings, !!q]), box = $('#findings');
+  if (box.dataset.list !== list) {
+    box.dataset.list = list;
+    box.replaceChildren(...s.findings.map(x => make('li', { className: x.status },
+      make('img', { src: '/picture/' + x.picture, alt: '' }),
+      make('div', {}, make('b', { textContent: `${x.number}. ${x.name[0].toUpperCase()}${x.name.slice(1)}` }),
+        make('span', { textContent: x.where }), make('br'),
+        make('span', { className: x.status, textContent: q && x.status === 'unanswered' && x === s.findings.at(-1) ? 'Waiting for your answer' : STATUS[x.status] || x.status })))));
+  }
+  const ok = s.findings.filter(x => x.status === 'confirmed').length;
+  setText('#count', s.findings.length ? `${ok} confirmed` : 'None yet');
+  setText('#saved', s.saved ? `The report is saved in ${s.saved}` : '');
+
+  for (const v of ['#top', '#eye']) {
+    $(v + ' img').hidden = !f;
+    $(v + ' .none').hidden = !!f;
+    if (!f) $(v + ' svg').replaceChildren();
+  }
+  if (f) frame(s, f);
+  else {
+    $('#way i').style.width = 0;
+    ['#way span', '#where', '#pace', '#sees'].forEach(e => setText(e, ''));
+  }
+  const cue = !f || !s.running ? 'nothing to do' : held || q ? 'hold' : f.cue;
+  setText('#cue', cue);
+  $('#cue').className = cue === 'hold' || cue === 'pull back' ? 'careful' : '';
+}
+
+// Lesions the robot sees, drawn over a picture from the tip camera.
+function marks(seen) {
+  return seen.map(d => {
+    const r = Math.max(7, Math.min(40, 62 * Math.sqrt(d.size))), x = 100 * d.u, y = 100 * d.v;
+    const label = `${d.name} ${Math.round(100 * d.score)}%`, w = label.length * 2.45;
+    const tx = Math.max(1, Math.min(99 - w, x - w / 2)), ty = y - r > 9 ? y - r - 2 : Math.min(98, y + r + 5);
+    return `<circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="#111" stroke-width="1.6" opacity=".5"/>
+      <circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="#6df2a0" stroke-width=".8"/>
+      <text x="${tx}" y="${ty}" textLength="${w}" font-size="4.6" font-weight="600" fill="#6df2a0" stroke="#111" stroke-width=".9" paint-order="stroke">${label}</text>`;
+  }).join('');
+}
+
+function frame(s, f) {
+  $('#top img').src = 'data:image/jpeg;base64,' + f.top;
+  $('#eye img').src = 'data:image/jpeg;base64,' + f.eye;
+  $('#way i').style.width = Math.min(100, 100 * f.depth_mm / f.length_mm) + '%';
+  setText('#way span', `${f.depth_mm.toFixed(0)} of ${f.length_mm.toFixed(0)} mm, ${f.time.toFixed(0)} s`);
+  setText('#where', `Tip at X ${f.tip_mm[0].toFixed(1)}, Z ${f.tip_mm[2].toFixed(1)} mm`);
+  setText('#pace', s.simulated ? 'Simulation' + (f.pace ? `, ${f.pace.toFixed(1)}x real speed` : '') : 'Live');
+
+  const xy = p => `${(860 * p[0]).toFixed(1)},${(540 * p[1]).toFixed(1)}`;
+  const colour = { confirmed: '#1f7a4d', rejected: '#6c777c', unanswered: '#b77a08' };
+  $('#top svg').innerHTML =
+    `<polyline points="${f.trail.map(xy).join(' ')}" fill="none" stroke="#0d5470" stroke-width="2" stroke-opacity=".7" stroke-linejoin="round"/>
+     <polygon points="${f.fov.map(xy).join(' ')}" fill="#e8b93a" fill-opacity=".3" stroke="#b98a12" stroke-width="1.5"/>
+     <circle cx="${860 * f.tip[0]}" cy="${540 * f.tip[1]}" r="17" fill="none" stroke="#0d5470" stroke-width="3"/>` +
+    s.findings.map(x => { const [a, b] = [860 * x.mark[0], 540 * x.mark[1]], c = colour[x.status] || '#6c777c';
+      return `<circle cx="${a}" cy="${b}" r="13" fill="${c}" stroke="#fff" stroke-width="2"/>
+        <text x="${a}" y="${b + 5.5}" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">${+x.number}</text>`; }).join('');
+
+  $('#eye svg').innerHTML = marks(f.seen);
+  setText('#sees', f.seen.length ? `${f.seen.length} marked` : 'Nothing marked');
+
+  f.magnets.forEach((a, i) => {
+    const m = $('#m' + (i + 1)), deg = ((a + 180) % 360 + 360) % 360 - 180;
+    m.querySelector('.now').setAttribute('transform', `rotate(${a})`);
+    m.querySelector('.target').setAttribute('transform', `rotate(${f.magnet_targets[i]})`);
+    m.querySelector('b').textContent = `${Math.round(deg) + 0}°`.replace('-', '\u2212');
+  });
+}
+
+function banner(text) {
+  $('#banner').hidden = !text;
+  setText('#banner', text || '');
+}
+
+const live = new EventSource('/live');
+live.onmessage = e => { banner(''); draw(JSON.parse(e.data)); };
+live.addEventListener('link', e => { if (now) hybnetic(now.link = JSON.parse(e.data)); });
+live.onerror = () => {
+  banner('No contact with the robot computer. This picture is not live. Trying again.');
+  setText('#status', 'No contact');
+  ['#pause', '#start', '#connect', '#steer'].forEach(b => $(b).disabled = true);
+};
+
+let reading;
+const read = async () => {
+  const text = $('#text').value.trim(), r = await post('/understand', { text });
+  if (!r || text !== $('#text').value.trim()) return;
+  const all = r.kinds.join(', ').replace(/, ([^,]*)$/, ' and $1');
+  setText('#reads', text && !r.named ? `No lesion type that I know is named here, so I will look for all of them: ${all}.` : `The robot will look for: ${all}.`);
+};
+$('#text').oninput = () => { clearTimeout(reading); reading = setTimeout(read, 250); };
+$('#task form').onsubmit = e => { e.preventDefault(); $('#start').disabled = true; post('/task', { text: $('#text').value }); };
+$('#text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#task form').requestSubmit(); } };
+$('#connect').onclick = () => post('/connect', { on: !['on', 'connecting'].includes(now.link.state) });
+$('#steer').onclick = () => post('/steer', { on: !now.link.in_control });
+$('#pause').onclick = () => post('/pause', { on: !now.paused });
+$('#stop').onclick = () => post('/stop').then(r => { if (!r) banner('The stop did not reach the robot computer.'); });
+const answer = text => { if (now.question) post('/answer', { text, number: now.question.number }); };
+$('#ask').onclick = e => {
+  const b = e.target.closest('button');
+  if (b && b.dataset.say) answer(b.dataset.say);
+  else if (b && b.closest('.other')) answer(`It is a ${b.textContent.toLowerCase()}.`);
+};
+$('#ask form').onsubmit = e => { e.preventDefault(); answer($('#ask input').value); };
+read();
+</script>
+</body>
+</html>
