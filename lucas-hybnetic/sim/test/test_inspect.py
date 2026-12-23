@@ -208,16 +208,21 @@ def test_looks_again_at_a_dismissed_place_only_when_it_is_seen_clearly():
         assert doc.asked == asked
 
 
-def test_does_not_ask_about_one_lesion_for_ever_when_its_side_is_misjudged():
-    class Turning(ToyScene):                     # every sighting seems to be on another side of the wall
+def test_does_not_ask_again_when_the_look_ends_on_a_settled_lesion():
+    class Drifting(ToyScene):                    # after the first question, the lesion first seems 40 mm further on
         def locate(self, det):
-            return Place(self.s + det.u, 2.0 * len(ins.findings), det.u)
+            p = super().locate(det)
+            if ins.findings and ins.phase in ('explore', 'glance'):
+                p.s += 0.04
+            return p
 
-        def seen_before(self, a, b): return self.same_place(a, b) and (a.ring or b.ring or a.angle == b.angle)
-    scene, doc = Turning([('bump', 0.10)]), Script('yes', 'yes')
+        def same_place(self, a, b): return abs(a.s - b.s) < 0.05
+
+        def seen_before(self, a, b): return abs(a.s - b.s) < 0.01
+    scene, doc = Drifting([('bump', 0.10)]), Script('yes', 'yes', 'yes')
     ins = Inspector(scene, scene, doc, InspectConfig())
     ins.run()
-    assert ins.outcome == 'reached the end' and doc.asked == ['bump', 'bump']
+    assert ins.outcome == 'reached the end' and doc.asked == ['bump']
 
 
 def test_turns_the_nose_when_going_back_is_not_enough():

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -185,11 +185,6 @@ class Inspector:
             known = [f for f in self.findings if self.scene.seen_before(place, f.place)]
             if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_reopened:
                 continue
-            # Settled twice at this depth, on whichever side of the wall: the side was misjudged.
-            settled = [f for f in self.findings if f.status in ('confirmed', 'rejected') and f.robot_kind == d.kind
-                       and self.scene.seen_before(replace(place, ring=True), f.place)]
-            if len(settled) >= 2:
-                continue
             for t in self.tracks:
                 if self.scene.same_place(place, t.place):
                     if place.distance <= t.place.distance:
@@ -257,6 +252,13 @@ class Inspector:
                 f.status, f.time = 'dismissed', self.scene.time
                 self.findings.append(f)
                 return None
+        # It set off for a new place but the look ended on one already settled, for example because the
+        # tip got stuck on the way. Do not ask again; count the new place as looked at.
+        if any(g.status != 'dismissed' and g.robot_kind == f.robot_kind and self.scene.seen_before(f.place, g.place)
+               for g in self.findings):
+            f.place, f.status, f.time = track.place, 'dismissed', self.scene.time
+            self.findings.append(f)
+            return None
         self.findings.append(f)
         self._ask(f, standoff)
         return None
