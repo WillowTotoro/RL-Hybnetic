@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .colon_lesions import FINDINGS, KINDS, Lesions
+from .colon_lesions import FINDINGS, HAZY, KINDS, Lesions
 from .tip_camera import TipCamera, TipView, led_colour
 
 SIZE, GRID = 128, 16
@@ -47,16 +47,33 @@ class Detection:
     size: float                # fraction of the image it covers
 
 
-def sample_view(rng, murky=0.15):
-    """Random wall colour, LED and noise. The medium set here has no effect yet: MuJoCo reads the
-    fog settings only when a renderer is made, so every picture shows clear fluid."""
+MEDIA = ('clear', 'haze', 'fog')
+CLEAR = 9.0                    # m, a fog end so far away that nothing changes
+
+
+def sample_view(rng, murky=0.15, medium=None):
+    """Random wall colour, LED, noise and fluid. medium: 'clear'; 'haze', nothing visible beyond
+    80-200 mm; 'fog', beyond 30-60 mm; 'mix', one of the three; None, fog with chance `murky`, else
+    haze. The camera only draws it with TipCamera(fog=True). The fluid is grey, brown or red."""
     kelvin = rng.uniform(2700, 6500)
-    fog_end = rng.uniform(0.03, 0.06) if rng.random() < murky else rng.uniform(0.08, 0.20)
+    r, u = rng.random(), rng.random()
+    if medium is None:
+        medium = 'fog' if r < murky else 'haze'
+    elif medium == 'mix':
+        medium = MEDIA[int(3 * r)]
+    fog_end = {'clear': CLEAR, 'haze': 0.08 + 0.12 * u, 'fog': 0.03 + 0.03 * u}[medium]
     wall = colorsys.hsv_to_rgb(rng.uniform(0.97, 1.06) % 1.0, rng.uniform(0.25, 0.55), rng.uniform(0.55, 0.85))
     fogs = ((0.05, 0.05, 0.06), (0.10, 0.09, 0.08), (0.22, 0.08, 0.06))
     return TipView(wall_rgba=(*wall, 1.0), fog_rgb=fogs[rng.integers(len(fogs))], fog_start=0.2 * fog_end,
                    fog_end=fog_end, led_intensity=rng.uniform(0.7, 1.4), led_rgb=led_colour(kelvin),
                    noise_std=rng.uniform(1.0, 6.0), gamma=rng.uniform(1.6, 2.2), extra={'led_kelvin': kelvin})
+
+
+def label(lesions, cam):
+    """Label map of the current view. A lesion that has lost 3/4 of its contrast to the fog is HAZY."""
+    v = cam.view
+    sight = v.fog_start + 0.75 * (v.fog_end - v.fog_start) if cam.fog else None
+    return lesions.label_map(cam.segmentation(), cam.sim.data.cam_xpos[cam.cam_id], sight)
 
 
 # ------------------------------------------------------------------ frames
@@ -120,20 +137,20 @@ def hide_robot(sim):
             m.geom_rgba[i, 3] = 0.0
 
 
-def collect(frames, seed, murky=0.15, kinds=None):
+def collect(frames, seed, medium='mix', kinds=None):
     """images, label maps (uint8, 0 or 1 + kind), and scene id of each frame."""
     from .sim import YTubeSim
     rng = np.random.default_rng(seed)
     sim = YTubeSim(inspection_config())
     hide_robot(sim)
-    cam = TipCamera(sim, SIZE, SIZE, fast=True)
+    cam = TipCamera(sim, SIZE, SIZE, fast=True, fog=True)
     cam.reach = REACH
     les, pose = Lesions(sim), PoseSampler(sim, cam)
     total = pose.ph.route_line('colon')[1][-1]
     imgs, maps, scene = [], [], []
     k = 0
     while len(imgs) < frames:
-        cam.view = sample_view(rng, murky)
+        cam.view = sample_view(rng, medium=medium)
         les.place(rng, cam.view.wall_rgba[:3], **({'kinds': kinds} if kinds else {}))
         for _ in range(12):
             if les.items and rng.random() < 0.7:          # from far to right next to a lesion
@@ -142,7 +159,7 @@ def collect(frames, seed, murky=0.15, kinds=None):
                 s = rng.uniform(0.02, total - 0.03)
             pose(rng, float(np.clip(s, 0.02, total - 0.03)))
             try:
-                lab = les.label_map(cam.segmentation())
+                lab = label(les, cam)
             except IndexError:                            # rare MuJoCo segmentation fault: no label
                 continue
             imgs.append(cam.render(rng))
@@ -154,7 +171,7 @@ def collect(frames, seed, murky=0.15, kinds=None):
     return np.stack(imgs[:frames]), np.stack(maps[:frames]), np.array(scene[:frames])
 
 
-def collect_driven(frames, seed, spotter=None):
+def collect_driven(frames, seed, spotter=None, medium='mix'):
     """Like collect, but from full inspection runs: the views, mistakes included, that the robot
     really gets when it drives with the current network. Training on these removes most false alarms."""
     from .colon_scene import ColonScene, World
@@ -164,7 +181,7 @@ def collect_driven(frames, seed, spotter=None):
     k = 0
     while len(imgs) < frames:
         rng = np.random.default_rng([seed, k])
-        sc = ColonScene(World.sample(rng), rng)
+        sc = ColonScene(World.sample(rng), rng, medium=medium)
         last = [None]
 
         def keep(ins):
@@ -173,7 +190,7 @@ def collect_driven(frames, seed, spotter=None):
             if last[0] is not None and np.linalg.norm(now - last[0]) < 1.0:
                 return                                    # hardly moved: the same picture again
             try:
-                lab = sc.lesions.label_map(sc.camera.segmentation())
+                lab = label(sc.lesions, sc.camera)
             except IndexError:
                 return
             last[0] = now
@@ -189,7 +206,8 @@ def collect_driven(frames, seed, spotter=None):
 
 
 def cell_targets(maps):
-    """(N, 16, 16) class per cell, and a mask that is 0 where the label is too thin to judge."""
+    """(N, 16, 16) class per cell, and a mask that is 0 where the label is too thin
+    or too hazy to judge."""
     n = len(maps)
     c = maps.reshape(n, GRID, CELL, GRID, CELL).transpose(0, 1, 3, 2, 4).reshape(n, GRID, GRID, -1)
     count = np.stack([(c == k + 1).sum(-1) for k in range(len(KINDS))], -1)
@@ -198,7 +216,7 @@ def cell_targets(maps):
     whole = np.stack([(maps == k + 1).sum((1, 2)) for k in range(len(KINDS))], -1)
     enough = np.take_along_axis(whole[:, None, None, :].repeat(GRID, 1).repeat(GRID, 2), best[..., None], -1)[..., 0]
     y = np.where((top >= MIN_CELL) & (enough >= MIN_PIXELS), best + 1, 0)
-    ok = (y > 0) | (top == 0)
+    ok = (y > 0) | ((top == 0) & ~(c == HAZY).any(-1))
     return y.astype(np.int64), ok
 
 
@@ -344,7 +362,8 @@ def main():
     c = sub.add_parser('collect')
     c.add_argument('--frames', type=int, default=2500)
     c.add_argument('--worker', type=int, default=0)
-    c.add_argument('--murky', type=float, default=0.15)
+    c.add_argument('--first-seed', type=int, default=0, help='added to the seed, for frames unlike an earlier batch')
+    c.add_argument('--medium', default='mix', choices=(*MEDIA, 'mix'), help='what the fluid looks like')
     c.add_argument('--out', default='data/colon_frames')
     c.add_argument('--kinds', default=None,
                    help='comma list of lesion kinds to place (default KINDS); e.g. add the held-out '
@@ -360,8 +379,8 @@ def main():
     a = ap.parse_args()
     if a.cmd == 'collect':
         kinds = tuple(a.kinds.split(',')) if a.kinds else None
-        x, m, s = collect_driven(a.frames, 5000 + a.worker) if a.driven else \
-            collect(a.frames, 1000 + a.worker, a.murky, kinds)
+        x, m, s = collect_driven(a.frames, a.first_seed + 5000 + a.worker, medium=a.medium) if a.driven else \
+            collect(a.frames, a.first_seed + 1000 + a.worker, a.medium, kinds)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s)
         print(f'worker {a.worker}: {len(x)} frames, {np.mean([q.any() for q in m]):.0%} with a lesion in view')

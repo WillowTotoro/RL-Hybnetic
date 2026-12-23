@@ -17,10 +17,12 @@ import numpy as np
 
 
 def _one(job):
-    seed, out = job
-    from .inspect_loop import run_one
+    seed, out, medium, network, once = job
+    from .inspect_loop import InspectConfig, run_one
+    from .spotter import Spotter
+    cfg = InspectConfig(standoffs=(0.015, 0.008, 0.024), turns=(), memory_frames=10 ** 9, place_seconds=1e9) if once else None
     try:
-        return run_one(seed, str(Path(out) / f'run_{seed:03d}'))
+        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=Spotter(network), cfg=cfg)
     except Exception as e:                                # one broken run must not lose the others
         return dict(seed=seed, error=repr(e))
 
@@ -52,8 +54,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--runs', type=int, default=40)
     ap.add_argument('--first-seed', type=int, default=0)
+    ap.add_argument('--seeds', type=int, nargs='*', help='these seeds instead')
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--out', default='runs/inspect_sweep')
+    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--spotter', help='folder of another spotter network')
+    ap.add_argument('--no-return', action='store_true',
+                    help='for comparison: do not go back to the best view, turn, or ask from memory')
     a = ap.parse_args()
     os.environ.setdefault('OMP_NUM_THREADS', '1')
     os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
@@ -61,7 +68,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     with ProcessPoolExecutor(a.workers) as pool:
-        jobs = [pool.submit(_one, (s, a.out)) for s in range(a.first_seed, a.first_seed + a.runs)]
+        jobs = [pool.submit(_one, (s, a.out, a.medium, a.spotter, a.no_return)) for s in a.seeds or range(a.first_seed, a.first_seed + a.runs)]
         for fut in as_completed(jobs):
             r = fut.result()
             rows.append(r)

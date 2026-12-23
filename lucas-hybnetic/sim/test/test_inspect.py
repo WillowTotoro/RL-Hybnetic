@@ -49,7 +49,8 @@ class ToyScene:
     def progress(self): return self.s
     def finished(self): return self.s >= 0.25
     def explore(self, dt): self.s, self.time = self.s + 0.01 * dt, self.time + dt
-    def hold(self, place, dt): self.time += dt
+    def hold(self, place, dt, turn=(0.0, 0.0)): self.time, self.turn = self.time + dt, turn
+    def standoff(self, place): return place.s - self.s
     def see(self): return np.zeros((4, 4, 3), np.uint8)
     def state(self): return dict(progress=self.s)
     def problem(self): return None
@@ -131,14 +132,55 @@ def test_a_nearer_lesion_is_looked_at_first():
     assert doc.asked == ['rough', 'bump'] and ins.outcome == 'reached the end'
 
 
-def test_second_look_dismisses_what_is_gone():
-    class Flicker(ToyScene):
+def test_a_brief_flicker_is_dismissed_without_asking():
+    class Flicker(ToyScene):                     # there for 4 frames, then gone
         def detect(self, image, threshold):
-            return super().detect(image, threshold) if self.s < 0.05 else []
+            return super().detect(image, threshold) if self.time < 4.45 else []
     scene, doc = Flicker([('bump', 0.08)]), Script()
     ins = Inspector(scene, scene, doc, InspectConfig())
     ins.run()
     assert [f.status for f in ins.findings] == ['dismissed'] and not doc.asked
+
+
+def _seen_only(when, **cfg):
+    class Shy(ToyScene):
+        turn = (0.0, 0.0)
+
+        def detect(self, image, threshold):
+            return super().detect(image, threshold) if when(self) else []
+    scene, doc = Shy([('bump', 0.10)]), Script('yes')
+    ins = Inspector(scene, scene, doc, InspectConfig(**cfg))
+    ins.run()
+    assert ins.outcome == 'reached the end' and len(ins.findings) == 1
+    return ins.findings[0], doc
+
+
+def test_goes_back_to_where_it_was_seen_best():
+    f, doc = _seen_only(lambda sc: 0.018 < 0.10 - sc.s < 0.023)       # hidden from the usual 15 mm
+    assert f.status == 'confirmed' and f.how == 'best' and doc.asked == ['bump']
+
+
+def test_turns_the_nose_when_going_back_is_not_enough():
+    seen = lambda sc: sc.turn[1] > 0 or (0.018 < 0.10 - sc.s < 0.040 and sc.time < 9.0)     # noqa: E731
+    f, _ = _seen_only(seen)
+    assert f.status == 'confirmed' and f.how == 'turn'
+
+
+def test_asks_from_memory_only_when_the_view_on_the_way_was_convincing():
+    early = lambda sc: sc.time < 8.0                                  # never to be seen again    # noqa: E731
+    f, doc = _seen_only(early)
+    assert f.status == 'confirmed' and f.how == 'memory' and 'on the way' in f.dialogue[0]['robot']
+    f, doc = _seen_only(early, memory_frames=1000)
+    assert f.status == 'dismissed' and not doc.asked
+
+
+def test_lesion_hidden_by_fog_is_neither_positive_nor_negative():
+    from hybnetic_sim.colon_lesions import HAZY
+    from hybnetic_sim.spotter import cell_targets
+    m = np.zeros((1, 128, 128), np.uint8)
+    m[0, :8, :8], m[0, 64:72, 64:72] = HAZY, 1
+    y, ok = cell_targets(m)
+    assert not ok[0, 0, 0] and y[0, 0, 0] == 0 and ok[0, 8, 8] and y[0, 8, 8] == 1 and ok[0, 4, 4]
 
 
 def test_wall_locator_recovers_a_wall_point():

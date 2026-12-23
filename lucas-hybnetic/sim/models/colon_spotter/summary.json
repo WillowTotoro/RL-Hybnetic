@@ -2,57 +2,57 @@
  "random_poses": {
   "per_kind": {
    "bump": {
-    "in_view": 242,
-    "found": 0.719,
-    "named_right": 0.62
+    "in_view": 307,
+    "found": 0.765,
+    "named_right": 0.697
    },
    "rough": {
-    "in_view": 216,
-    "found": 0.648,
-    "named_right": 0.574
+    "in_view": 385,
+    "found": 0.704,
+    "named_right": 0.681
    },
    "narrowing": {
-    "in_view": 421,
-    "found": 0.907,
-    "named_right": 0.9
+    "in_view": 716,
+    "found": 0.909,
+    "named_right": 0.904
    },
    "decoy": {
-    "in_view": 199,
-    "found": 0.98,
-    "named_right": 0.955
+    "in_view": 249,
+    "found": 0.968,
+    "named_right": 0.952
    }
   },
-  "empty_frames": 400,
-  "false_alarm_rate": 0.122,
-  "test_frames": 1500
+  "empty_frames": 634,
+  "false_alarm_rate": 0.09,
+  "test_frames": 2500
  },
- "train_frames": 19652,
- "epochs": 6,
+ "train_frames": 32006,
+ "epochs": 4,
  "driven": {
   "per_kind": {
    "bump": {
-    "in_view": 5,
-    "found": 0.0,
-    "named_right": 0.0
+    "in_view": 198,
+    "found": 0.869,
+    "named_right": 0.758
    },
    "rough": {
-    "in_view": 237,
-    "found": 0.57,
-    "named_right": 0.557
+    "in_view": 150,
+    "found": 0.9,
+    "named_right": 0.893
    },
    "narrowing": {
-    "in_view": 145,
-    "found": 0.593,
-    "named_right": 0.586
+    "in_view": 99,
+    "found": 0.98,
+    "named_right": 0.98
    },
    "decoy": {
-    "in_view": 204,
-    "found": 0.995,
-    "named_right": 0.961
+    "in_view": 60,
+    "found": 0.933,
+    "named_right": 0.933
    }
   },
-  "empty_frames": 836,
-  "false_alarm_rate": 0.071,
-  "test_frames": 1552
+  "empty_frames": 513,
+  "false_alarm_rate": 0.057,
+  "test_frames": 1185
  }
 }

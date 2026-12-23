@@ -5,8 +5,8 @@
     python -m hybnetic_sim.inspect_loop --look-for "only look for polyps please"
 
 The Inspector below knows nothing about tubes or magnets. It works on a scene with explore,
-approach, hold, see, locate, same_place, seen_before, inspectable, ahead, progress, finished, state and problem (see colon_scene),
-a spotter with detect(image), and a doctor with answer(...).
+approach, hold, standoff, see, locate, same_place, seen_before, inspectable, ahead, progress,
+finished, state and problem (see colon_scene), a spotter with detect(image), and a doctor with answer(...).
 
 Every run folder gets report.md, report.json, the pictures shown to the doctor, and flight.npz: each
 camera frame with the time, tip pose, magnet command, phase and instruction of the same moment.
@@ -32,13 +32,21 @@ class InspectConfig:
     confirm_score: float = 0.6       # mean over the second look
     look_frames: int = 8
     settle_frames: int = 6           # wait for the hand to stop before those
-    standoffs: tuple = (0.015, 0.008, 0.024)   # m from camera to lesion; if it is lost, closer (behind a fold), then back
+    # m from camera to lesion for the second look. If it shows nothing: go back to where the lesion
+    # was seen best on the way ('best'), turn the nose there, then closer (behind a fold), then back.
+    standoffs: tuple = (0.015, 'best', 0.008, 0.024)
+    turns: tuple = ((0.26, 0.0), (-0.26, 0.0), (0.0, 0.26), (0.0, -0.26))   # rad, right and up
+    # Turning, looking from further back, and showing the doctor the best picture from the way are
+    # only for places seen this often and this clearly on the way. False alarms rarely are.
+    memory_frames: int = 4
+    memory_score: float = 0.8
+    place_seconds: float = 35.0      # after this long at one place, take no further position
     max_dismissals: int = 2          # a place dismissed once gets another chance if it is seen again
     closer_step: float = 0.005
     nearer_by: float = 0.015         # m; something this much nearer than the target is looked at first
     approach_timeout: float = 15.0
     max_questions: int = 3
-    max_seconds: float = 180.0
+    max_seconds: float = 240.0
 
 
 @dataclass
@@ -55,6 +63,9 @@ class Finding:
     time: float = 0.0
     picture: np.ndarray | None = None
     truth: int | None = None         # index into the scene's true lesions, for scoring only
+    seen: list = field(default_factory=list)     # (kind, score) of every frame that showed it on the way
+    best: dict | None = None         # the best of those views
+    how: str = ''                    # which look settled it: a standoff in mm, 'best', 'turn' or 'memory'
 
 
 class Stop(Exception):
@@ -148,27 +159,68 @@ class Inspector:
         first is then left for later, and will be spotted again."""
         place, _, _, first, dist = track
         f = Finding(place, '', 0.0, spotted_at=first, spotted_from=dist)
-        for standoff in self.cfg.standoffs:
-            f.place, nearer = self._approach(f.place, standoff)
+        t0 = self.scene.time
+        for k, step in enumerate(self.cfg.standoffs):
+            standoff = step
+            if k and self.scene.time - t0 > self.cfg.place_seconds:
+                continue
+            if k and step == self.cfg.standoffs[-1] and self.cfg.turns and not self._convincing(f):
+                continue
+            if step == 'best':
+                if f.best is None or f.best['score'] < self.cfg.confirm_score:
+                    continue
+                f.place, standoff = f.best['place'], f.best['standoff']
+            f.place, nearer = self._approach(f.place, standoff, f)
             if nearer:
                 return nearer
-            if self._second_look(f):
+            f.how = step if step == 'best' else f'{1e3 * step:.0f} mm'
+            if self._second_look(f) or (step == 'best' and self._convincing(f) and self._turn_and_look(f)):
                 break
         else:
-            f.status, f.time = 'dismissed', self.scene.time
-            self.findings.append(f)
-            return None
+            standoff = self.cfg.standoffs[0]
+            if not self._remember(f):
+                f.status, f.time = 'dismissed', self.scene.time
+                self.findings.append(f)
+                return None
         self.findings.append(f)
         self._ask(f, standoff)
         return None
 
-    def _approach(self, place, standoff):
+    def _turn_and_look(self, f):
+        """Same position, nose turned a little each way."""
+        f.how = 'turn'
+        return any(self._second_look(f, turn) for turn in self.cfg.turns)
+
+    def _convincing(self, f):
+        return len(f.seen) >= self.cfg.memory_frames and np.mean([s for _, s in f.seen]) >= self.cfg.memory_score
+
+    def _remember(self, f):
+        """Not to be seen again from anywhere. Use the best view from the way, if that was convincing."""
+        if not self._convincing(f):
+            return False
+        kinds = [k for k, _ in f.seen]
+        b = f.best
+        f.robot_kind, f.score, f.how = max(set(kinds), key=kinds.count), float(np.mean([s for _, s in f.seen])), 'memory'
+        f.place, f.picture, f.truth, f.closest = b['place'], b['picture'], b['truth'], b['place'].distance
+        return True
+
+    def _keep_view(self, f, det, place):
+        """Note a frame that shows the place. The best one is sure and shows it large."""
+        f.seen.append((det.kind, det.score))
+        value = det.score * np.sqrt(det.size)
+        if f.best is None or value > f.best['value']:
+            f.best = dict(value=value, score=det.score, place=place, picture=self.image,
+                          truth=self.scene.truth_at(det), standoff=self.scene.standoff(place))
+
+    def _approach(self, place, standoff, f=None):
         self.phase, self.caption = 'approach', f'Possible lesion {place.describe()}. Moving closer.'
         t0 = self.scene.time
         while self.scene.time - t0 < self.cfg.approach_timeout:
             there = self.scene.approach(place, standoff, self.dt)
             dets = self._look()
             seen = self._matching(dets, place)
+            if seen and f:
+                self._keep_view(f, *seen)
             if seen and seen[1].distance <= place.distance:
                 place = seen[1]                            # nearer view, better position
             nearer = self._spot(dets, place)
@@ -183,15 +235,16 @@ class Inspector:
         hits = [h for h in hits if self.scene.same_place(h[1], place)]
         return max(hits, key=lambda h: h[0].score) if hits else None
 
-    def _second_look(self, f):
+    def _second_look(self, f, turn=None):
         """Hold still, look at several frames, and average. True if it is still a lesion."""
         self.phase, self.caption = 'second look', f'Looking again {f.place.describe()}.'
+        how = {'turn': turn} if turn else {}
         for _ in range(self.cfg.settle_frames):
-            self.scene.hold(f.place, self.dt)
+            self.scene.hold(f.place, self.dt, **how)
             self._look()
         votes, best = {}, None
         for _ in range(self.cfg.look_frames):
-            self.scene.hold(f.place, self.dt)
+            self.scene.hold(f.place, self.dt, **how)
             hit = self._matching(self._look(), f.place)
             if hit:
                 det, place = hit
@@ -209,7 +262,9 @@ class Inspector:
     def _ask(self, f, standoff):
         f.status = 'unanswered'
         for attempt in range(self.cfg.max_questions):
-            question = f'I see a {NAMES[f.robot_kind]} {f.place.describe()} ({f.score:.0%} sure). Is that right?'
+            what = f'{NAMES[f.robot_kind]} {f.place.describe()} ({f.score:.0%} sure)'
+            question = f'I saw a {what} on the way, but I cannot see it from here. Is this picture right?' \
+                if f.how == 'memory' else f'I see a {what}. Is that right?'
             self.phase, self.caption = 'ask doctor', f'Robot: {question}'
             truth = None if f.truth is None else self.scene.lesions.items[f.truth]['kind']
             text = self.doctor.answer(question, f.picture, f.robot_kind, truth, attempt)
@@ -233,7 +288,9 @@ class Inspector:
                 standoff = float(np.clip(standoff + step, 0.004, 0.035))
                 f.place, _ = self._approach(f.place, standoff)
                 keep = f.picture, f.robot_kind, f.score, f.truth
-                if not self._second_look(f):               # lost it: ask with the last good picture
+                if self._second_look(f):
+                    f.how = 'closer look'
+                else:                                      # lost it: ask with the last good picture
                     f.picture, f.robot_kind, f.score, f.truth = keep
 
     def _wait(self, place, seconds):
@@ -258,6 +315,7 @@ def score(inspector):
                 passed_unreported=sum(items[i]['s'] < reach and i not in hit for i in real),
                 asked=len(asked), needless_questions=sum(f.truth not in real for f in asked),
                 duplicates=len([f for f in confirmed if f.truth in real]) - len(hit),
+                settled_by=[f.how for f in confirmed],
                 dismissed=sum(f.status == 'dismissed' for f in inspector.findings),
                 position_error_mm=[round(1e3 * e, 1) for e in err],
                 spotted_from_mm=[round(1e3 * f.spotted_from, 1) for f in confirmed],
@@ -279,7 +337,10 @@ def write_report(inspector, out, result=None):
         records.append(dict(number=i, status=f.status, kind=f.kind, robot_said=f.robot_kind or None,
                             robot_score=round(f.score, 3), position_mm=round(1e3 * f.place.s, 1),
                             where=f.place.describe(), time_s=round(f.time, 1),
-                            spotted_from_mm=round(1e3 * f.spotted_from, 1), dialogue=f.dialogue, picture=pic))
+                            spotted_from_mm=round(1e3 * f.spotted_from, 1), dialogue=f.dialogue, picture=pic,
+                            settled_by=f.how, seen_frames=len(f.seen),
+                            seen_score=round(float(np.mean([s for _, s in f.seen])), 3) if f.seen else 0.0,
+                            truth=f.truth if f.truth is not None else (f.best or {}).get('truth')))
     ok = [r for r in records if r['status'] == 'confirmed']
     for r in ok:
         said = ' / '.join(d['doctor'] for d in r['dialogue'])
@@ -319,14 +380,14 @@ def write_log(inspector, out):
 
 
 def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
-            unsure=0.2, cfg=None, log=True):
+            unsure=0.2, cfg=None, log=True, medium='clear'):
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
     if out:
         Path(out).mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
-    scene = ColonScene(world, rng, lesions=lesions)
+    scene = ColonScene(world, rng, lesions=lesions, medium=medium)
     if doctor == 'ask':
         doc = ConsoleDoctor(str(Path(out) / 'question.png'))
     else:
@@ -338,7 +399,7 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
     ins = Inspector(scene, spotter or Spotter(), doc, cfg, look_for, rec)
     try:
         ins.run()
-        res = dict(seed=seed, **score(ins), moment_Am2=round(scene.sim.moment, 4),
+        res = dict(seed=seed, medium=medium, **score(ins), moment_Am2=round(scene.sim.moment, 4),
                    **{k: round(v, 5) if isinstance(v, float) else v for k, v in asdict(world).items()})
         if rec:
             rec.finish(ins)
@@ -361,10 +422,11 @@ def main():
     ap.add_argument('--doctor', choices=('sim', 'ask'), default='sim')
     ap.add_argument('--lesions', type=int, help='how many to place, decoys included (default: random 2-4)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, cable and fluid, no variation')
+    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
     ap.add_argument('--video', action='store_true')
     a = ap.parse_args()
     res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
-                  str(Path(a.out) / 'run.mp4') if a.video else None)
+                  str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium)
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))
 

@@ -45,6 +45,9 @@ def _quat(x, y, z):
     return q
 
 
+HAZY = 255                     # label of a lesion pixel that the fog hides
+
+
 class Lesions:
     """Owns the model geoms reserved by `targets.count` in the config."""
 
@@ -191,11 +194,15 @@ class Lesions:
             m.geom_size[g, 0] = r
             m.geom_rgba[g] = (*np.clip(rgb, 0, 1), 1.0)
 
-    def label_map(self, seg):
-        """(H, W) uint8: 0 = nothing, 1 + ALL_KINDS index where a lesion is in view (KINDS first)."""
+    def label_map(self, seg, eye=None, sight=None):
+        """(H, W) uint8: 0 = nothing, 1 + ALL_KINDS index where a lesion is in view (KINDS first).
+        In fog, lesion pixels further than `sight` (m) from `eye` are HAZY: there, but not to be seen."""
         out = np.zeros(seg.shape, np.uint8)
         for o in self.items:
             out[np.isin(seg, o['geoms'])] = 1 + ALL_KINDS.index(o['kind'])
+        if sight is not None:
+            far = np.linalg.norm(self.sim.data.geom_xpos - eye, axis=1) > sight
+            out[(out > 0) & far[np.maximum(seg, 0)]] = HAZY
         return out
 
     def in_view(self, seg):
