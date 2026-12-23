@@ -36,12 +36,12 @@ class SeenPlace(Place):
     """`s` is how far in along the robot's own path; `point` and `axis` are in the world."""
     point: np.ndarray = None
     axis: np.ndarray = None       # the way the tube ran there, as far as the robot could tell
+    mark: object = None           # the Landmark it belongs to
 
 
 @dataclass
 class Landmark:
     """One thing on the wall, seen from several positions."""
-    ring: bool
     point: np.ndarray
     seen: float                   # time last seen
     rays: list = field(default_factory=list)      # [(camera position, direction, guessed distance)]
@@ -52,6 +52,20 @@ class Landmark:
         else:
             self.rays = self.rays[-most + 1:] + [(pos, ray, guess)]
         self.point = nearest_point(self.rays)
+
+
+@dataclass
+class Ring:
+    """A narrowing: only how far in it is, because the spotter points now at one part of it, now at
+    another. The mistake grows with the distance, so near views count most."""
+    s: float
+    seen: float
+    views: list = field(default_factory=list)     # [(how far in, distance)]
+
+    def add(self, s, distance, most=40):
+        self.views = self.views[-most + 1:] + [(s, distance)]
+        w = np.array([1.0 / max(d, 0.005) ** 4 for _, d in self.views])
+        self.s = float(w @ [v for v, _ in self.views] / w.sum())
 
 
 def nearest_point(rays):
@@ -77,7 +91,7 @@ class UnknownColonScene(CameraColonScene):
         self.steer = self.by_camera
         self.by_map = None                                 # the known tube is not available
         self.entry_depth, self.zero = self.start, self.steer.s      # the hand put the tip in this far
-        self.landmarks = []
+        self.landmarks, self.rings = [], []
         self.limit = None
         self._frame = (None, [])
 
@@ -139,17 +153,26 @@ class UnknownColonScene(CameraColonScene):
         off = max(math.sin(math.acos(float(np.clip(ray @ axis, -1, 1)))), 1e-3)
         guess, ring = min(BORE / off, FARTHEST), det.kind == 'narrowing'
         point = pos + guess * ray
-        if not ring:                                       # a ring is seen now here, now there: no fixed point
+        side, depth = np.cross(UP, axis), self.depth()
+        if ring:
+            s = depth + float((point - self.steer.last_p) @ axis)
+            mark = min((m for m in self.rings if abs(m.s - s) < 0.010 + 0.6 * guess), key=lambda m: abs(m.s - s),
+                       default=None)
+            if mark is None:
+                mark = Ring(s, now)
+                self.rings.append(mark)
+            mark.add(s, guess)
+            point = self.steer.last_p + (mark.s - depth) * axis
+        else:
             mark = self._known(pos, ray, guess)
             if mark is None:
-                mark = Landmark(ring, point, now)
+                mark = Landmark(point, now)
                 self.landmarks.append(mark)
             mark.add(pos, ray, guess)
-            mark.seen, point = now, mark.point.copy()
-        out = point - self.steer.last_p
-        side = np.cross(UP, axis)
-        place = SeenPlace(self.entry_depth + self.steer.s - self.zero + float(out @ axis),
-                          math.atan2(ray @ UP, ray @ side), float(np.linalg.norm(point - pos)), ring, point, axis)
+            point = mark.point.copy()
+        mark.seen = now
+        place = SeenPlace(depth + float((point - self.steer.last_p) @ axis), math.atan2(ray @ UP, ray @ side),
+                          float(np.linalg.norm(point - pos)), ring, point, axis, mark)
         self._frame[1].append((det, place))
         return place
 
@@ -166,6 +189,8 @@ class UnknownColonScene(CameraColonScene):
         return best and best[1]
 
     def _near_points(self, a, b, along, across):
+        if a.mark is b.mark:
+            return True
         far = max(a.distance, b.distance)
         d = a.point - b.point
         lengthwise = abs(float(d @ b.axis))
@@ -179,7 +204,11 @@ class UnknownColonScene(CameraColonScene):
         return self._near_points(place, known, 0.015, 0.014)
 
     def ahead(self, place):
-        return place.s - (self.entry_depth + self.steer.s - self.zero)
+        return place.s - self.depth()
+
+    def depth(self):
+        """How far in the tip is, by the robot's own count."""
+        return self.entry_depth + self.steer.s - self.zero
 
     def inspectable(self, place):
         """Not at the entry, and not the rim of an open end, which looks like a narrowing."""
@@ -188,3 +217,6 @@ class UnknownColonScene(CameraColonScene):
     # ------------------------------------------------------------- truth, for scoring and the video
     def true_depth(self, place):
         return self.phantom.project('colon', place.point)[0]
+
+    def true_point(self, place):
+        return place.point

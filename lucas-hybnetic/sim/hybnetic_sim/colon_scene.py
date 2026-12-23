@@ -433,6 +433,10 @@ class ColonScene:
         """Where a place the robot reports really is along the centreline, m."""
         return place.s
 
+    def true_point(self, place):
+        """Where to mark it in a video."""
+        return self._target(place)
+
     # ------------------------------------------------------- inside
     def _settle(self, seconds=0.6):
         """Bring the magnets in slowly while the hand grips the string. Switching the whole field on at

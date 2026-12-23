@@ -308,12 +308,16 @@ def score(inspector):
     hit = {f.truth for f in confirmed if f.truth in real}
     named = {f.truth for f in confirmed if f.truth in real and f.robot_kind == items[f.truth]['kind']}
     reach = max(r['progress'] for r in inspector.log)
-    err = [abs(inspector.scene.true_depth(f.place) - items[f.truth]['s']) for f in confirmed if f.truth is not None]
+    depth = getattr(inspector.scene, 'true_depth', lambda place: place.s)
+    err = [abs(depth(f.place) - items[f.truth]['s']) for f in confirmed if f.truth is not None]
     asked = [f for f in inspector.findings if f.dialogue]
+    # The sim's tube ends in an open rim, which looks like a narrowing. A colon has none, so count it apart.
+    end = getattr(inspector.scene, 'total', np.inf)
+    rim = [f for f in asked if f.truth is None and depth(f.place) > end - 0.020]
     return dict(outcome=inspector.outcome, finished=inspector.outcome == 'reached the end',
                 lesions=len(real), reported=len(hit), named_right_by_robot=len(named),
                 passed_unreported=sum(items[i]['s'] < reach and i not in hit for i in real),
-                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked),
+                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked) - len(rim), open_end_questions=len(rim),
                 duplicates=len([f for f in confirmed if f.truth in real]) - len(hit),
                 settled_by=[f.how for f in confirmed],
                 dismissed=sum(f.status == 'dismissed' for f in inspector.findings),
