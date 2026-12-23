@@ -5,7 +5,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from .colon_lesions import NAMES
+from .colon_lesions import NAMES, wall_point
 from .colon_video import VideoWriter
 
 INK = (30, 30, 30)
@@ -72,7 +72,8 @@ class InspectVideo(VideoWriter):
         finally:
             m.geom_rgba[:] = saved
         for i, f in enumerate(ins.findings, 1):
-            c = self.scene.phantom.point_at('colon', f.place.s)[0]
+            ph = self.scene.phantom
+            c = ph.point_at('colon', f.place.s)[0] if f.place.ring else wall_point(ph, f.place.s, f.place.angle)[0]
             x, y = self._pixel(c)
             cv2.circle(top, (x, y), 15, STATUS[f.status], 2, cv2.LINE_AA)
             _text(top, str(i), (x - 5, y - 21), 0.6, STATUS[f.status], 2)
