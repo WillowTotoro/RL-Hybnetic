@@ -72,7 +72,7 @@ class InspectVideo(VideoWriter):
         finally:
             m.geom_rgba[:] = saved
         for i, f in enumerate(ins.findings, 1):
-            c = self.scene.phantom.point_at('colon', f.place.s)[0]
+            c = self.scene.phantom.point_at('colon', self.scene.true_depth(f.place))[0]
             x, y = self._pixel(c)
             cv2.circle(top, (x, y), 15, STATUS[f.status], 2, cv2.LINE_AA)
             _text(top, str(i), (x - 5, y - 21), 0.6, STATUS[f.status], 2)

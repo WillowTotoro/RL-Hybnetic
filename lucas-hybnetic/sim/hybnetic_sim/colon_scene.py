@@ -429,6 +429,10 @@ class ColonScene:
         n = self.lesions.in_view(patch)
         return int(np.argmax(n)) if len(n) and max(n) > 0 else None
 
+    def true_depth(self, place):
+        """Where a place the robot reports really is along the centreline, m."""
+        return place.s
+
     # ------------------------------------------------------- inside
     def _settle(self, seconds=0.6):
         """Bring the magnets in slowly while the hand grips the string. Switching the whole field on at
@@ -443,13 +447,15 @@ class ColonScene:
         sim.moment, m.actuator_forcerange[0] = full, grip
         sim.insertion_target = sim.insertion
 
-    def _aim(self, place, turn=(0.0, 0.0)):
+    def _target(self, place):
+        """World point to look at."""
         from .colon_lesions import wall_point
         if place.ring:
-            target = self.phantom.point_at('colon', place.s)[0]
-        else:
-            target = wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
-        d = target - self.sim.tip_state().position
+            return self.phantom.point_at('colon', place.s)[0]
+        return wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
+
+    def _aim(self, place, turn=(0.0, 0.0)):
+        d = self._target(place) - self.sim.tip_state().position
         d /= np.linalg.norm(d)
         right = np.cross(d, UP)
         d = d + math.tan(turn[0]) * right / max(np.linalg.norm(right), 1e-6) + math.tan(turn[1]) * np.asarray(UP)

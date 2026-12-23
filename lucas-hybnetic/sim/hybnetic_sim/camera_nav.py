@@ -14,7 +14,8 @@ the centreline, the wall, or how long the colon is. Distance is the robot's own 
 tell yet that it has reached the end; the scene's `finished` (true position) decides that.
 
 `CameraColonScene` is a ColonScene whose `explore` drives by camera, so inspect_loop.Inspector can
-use it unchanged. `approach` and `locate` there still place lesions with the known tube.
+use it unchanged. `approach` and `locate` there still place lesions with the known tube;
+camera_scene.UnknownColonScene does that without it too.
 """
 from __future__ import annotations
 
@@ -166,6 +167,11 @@ class Navigator:
         self.mode, self.clock, self.run, self.best = 'pull back', 0.0, 0, (0.0, None)
         self.goal = max(self.steer.s - self.cfg.back * self.tries, 0.0)
         self.steer.heading = self.steer.way_at(self.goal).copy()
+
+    def resume(self):
+        """Drive on after standing still. What it noted before that no longer counts."""
+        if self.mode != 'ask':
+            self._follow()
 
     def _follow(self):
         self.mode, self.lost, self.moved_s, self.still = 'follow', 0, self.steer.s, 0.0

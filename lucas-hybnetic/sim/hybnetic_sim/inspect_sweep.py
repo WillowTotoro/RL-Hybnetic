@@ -17,12 +17,13 @@ import numpy as np
 
 
 def _one(job):
-    seed, out, medium, network, once = job
+    seed, out, medium, network, once, driver, shape = job
     from .inspect_loop import InspectConfig, run_one
     from .spotter import Spotter
     cfg = InspectConfig(standoffs=(0.015, 0.008, 0.024), turns=(), memory_frames=10 ** 9, place_seconds=1e9) if once else None
     try:
-        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=Spotter(network), cfg=cfg)
+        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=Spotter(network), cfg=cfg,
+                       driver=driver, shape=shape)
     except Exception as e:                                # one broken run must not lose the others
         return dict(seed=seed, error=repr(e))
 
@@ -58,6 +59,8 @@ def main():
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--out', default='runs/inspect_sweep')
     ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
+    ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
     ap.add_argument('--spotter', help='folder of another spotter network')
     ap.add_argument('--no-return', action='store_true',
                     help='for comparison: do not go back to the best view, turn, or ask from memory')
@@ -68,7 +71,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     with ProcessPoolExecutor(a.workers) as pool:
-        jobs = [pool.submit(_one, (s, a.out, a.medium, a.spotter, a.no_return)) for s in a.seeds or range(a.first_seed, a.first_seed + a.runs)]
+        jobs = [pool.submit(_one, (s, a.out, a.medium, a.spotter, a.no_return, a.driver, a.shape))
+                for s in a.seeds or range(a.first_seed, a.first_seed + a.runs)]
         for fut in as_completed(jobs):
             r = fut.result()
             rows.append(r)
