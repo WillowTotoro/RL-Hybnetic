@@ -115,6 +115,9 @@ class InspectSteering(ColonSteering):
     slowly builds up the force that a fold or friction needs, and drops it once the tip moves.
     Braking is mostly left to friction: at the control rates a tracker allows, a stronger brake
     than mass / time step throws the capsule backwards.
+
+    With a hand on the string the magnets never pull backwards. A tip caught at a bend comes loose
+    suddenly, and magnets that still pull back then carry it out of the entry before they can turn.
     """
 
     MAX_AIM = math.radians(35.0)
@@ -197,6 +200,8 @@ class InspectSteering(ColonSteering):
         pull = float(np.clip(self.level + self.KV * (ref - v), -self.MAX_PULL, self.MAX_PULL))
         if self.retrying:
             pull = sign * (-self.BACK_PULL if backing else self.MAX_PULL)
+            if self.hand:                               # backwards is the hand's job
+                pull = max(pull, 0.0)
         if self.hand:
             if ref > 0:
                 self.cue = 'let it slide' if ref > 0.6 * self.speed else 'let it slide slowly'
@@ -473,7 +478,7 @@ class ColonScene:
         return wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
 
     def _aim(self, place, turn=(0.0, 0.0)):
-        d = self._target(place) - self.sim.tip_state().position
+        d = self._target(place) - self.sim.known_tip().position
         d /= np.linalg.norm(d)
         right = np.cross(d, UP)
         d = d + math.tan(turn[0]) * right / max(np.linalg.norm(right), 1e-6) + math.tan(turn[1]) * np.asarray(UP)
@@ -481,7 +486,8 @@ class ColonScene:
 
     def _camera_pose(self):
         d = self.sim.data
-        return d.cam_xmat[self.camera.cam_id].reshape(3, 3).copy(), d.cam_xpos[self.camera.cam_id].copy()
+        rot, pos = d.cam_xmat[self.camera.cam_id].reshape(3, 3).copy(), d.cam_xpos[self.camera.cam_id].copy()
+        return self.sim.tracker.camera(rot, pos) if self.sim.tracker else (rot, pos)
 
     def sim_forward(self):
         import mujoco

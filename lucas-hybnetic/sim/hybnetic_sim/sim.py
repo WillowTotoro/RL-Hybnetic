@@ -56,6 +56,7 @@ class YTubeSim:
         # Delay between a magnet command and the drives starting on it (inverse solver + bus).
         self.command_latency = float(self.cfg['magnets'].get('latency', 0.0))
         self._pending = deque()
+        self.tracker = None
         # REGO head position over the bench (X, Z), m. The arm can carry the head along a long
         # phantom; the field map moves with it.
         self.head = np.zeros(2)
@@ -174,6 +175,10 @@ class YTubeSim:
         p, axis, b, torque, force = self._last
         angle = math.atan2(axis[0], axis[2])
         return TipState(p, axis, angle, b, torque, force)
+
+    def known_tip(self):
+        """The tip as the robot knows it: the truth, unless a tracking.Tracker is set."""
+        return self.tracker.tip() if self.tracker else self.tip_state()
 
     def field_at(self, angles, p):
         return self.grid.field_and_gradient(np.asarray(angles, float), self.to_head(p))[0]

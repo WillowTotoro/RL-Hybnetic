@@ -35,6 +35,7 @@ from .colon_shapes import random_shape
 from .opening import Opening, OpeningFinder
 from .opening_net import LearnedFinder
 from .spotter import sample_view
+from .tracking import Tracker, tracking_error
 
 
 @dataclass
@@ -65,7 +66,7 @@ class CameraSteering(InspectSteering):
         self.search, self.command = np.random.default_rng(0), dict(heading=np.zeros(3), pull=0.0)
 
     def _pose(self):
-        st = self.sim.tip_state()
+        st = self.sim.known_tip()
         if self.heading is None:
             self.heading = self.entry = st.axis.copy()    # it starts lying along the entry
         if self.last_p is not None:
@@ -92,7 +93,7 @@ class CameraSteering(InspectSteering):
 
     def rejoin(self):
         """Take over again after another driver moved the tip."""
-        st = self.sim.tip_state()
+        st = self.sim.known_tip()
         if self.last_p is not None:
             self.s += float((st.position - self.last_p) @ self.heading)
         self.last_p, self.heading = st.position.copy(), st.axis.copy()
@@ -222,8 +223,10 @@ class BlindNavigator(Navigator):
 class CameraColonScene(ColonScene):
     """ColonScene that explores by camera. fog=True really draws the cloudy or coloured medium."""
 
-    def __init__(self, world, rng, nav=None, navigator=Navigator, fog=True, finder=None, **kw):
+    def __init__(self, world, rng, nav=None, navigator=Navigator, fog=True, finder=None, tracking=None, **kw):
         super().__init__(world, rng, **kw)
+        if tracking:                                       # (error of the tip position, m; of its direction, rad)
+            self.sim.tracker = Tracker(self.sim, *tracking, seed=int(rng.spawn(1)[0].integers(1 << 31)))
         self.camera.fog = fog
         self.by_map = self.steer
         self.by_camera = CameraSteering(self.sim, head='follow', speed=self.by_map.speed, hand=self.by_map.hand)
@@ -282,13 +285,14 @@ def fluid_view(rng, fluid='clear', sight=None):
 
 
 def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None,
-            seconds=150.0, video=None, nav=None, finder='net'):
+            seconds=150.0, video=None, nav=None, finder='net', tracking=None):
     """One pass. Everything except `driver` is the same for the same seed.
 
     fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
     unseen: a random colon shape, one per seed, instead of the phantom.
     winding: a harder one, with only sharp bends to and fro.
-    finder: 'net' (opening_net, trained) or 'cues' (opening, hand-written)."""
+    finder: 'net' (opening_net, trained) or 'cues' (opening, hand-written).
+    tracking: error of the tip's position (m) and direction (rad) as the robot knows it; None: exact. Not for 'map'."""
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
     view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
@@ -298,7 +302,7 @@ def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=
     else:
         scene = CameraColonScene(world, rng, nav, dict(camera=Navigator, blind=BlindNavigator)[driver],
                                  lesions=lesions, view=view, shape=shape, medium=fluid,
-                                 finder=LearnedFinder() if finder == 'net' else None)
+                                 finder=LearnedFinder() if finder == 'net' else None, tracking=tracking)
     rec, why, reach, best_t, off, modes = None, 'time limit', 0.0, 0.0, [], {}
     if video:
         from .nav_video import NavVideo
@@ -367,13 +371,14 @@ def main():
     ap.add_argument('--finder', choices=('net', 'cues'), default='net', help='how it finds the way ahead in a picture')
     ap.add_argument('--fluid', choices=FLUIDS, default='clear')
     ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
+    ap.add_argument('--track-error', type=float, nargs=2, metavar=('MM', 'DEG'), help='error of the tip position and direction')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
     ap.add_argument('--seconds', type=float, default=150.0)
     ap.add_argument('--video')
     ap.add_argument('--out', help='write the rows and the summary here (json)')
     a = ap.parse_args()
     kw = dict(driver=a.driver, vary=not a.nominal, sight=a.sight and a.sight / 1e3, fluid=a.fluid, unseen=a.unseen,
-              winding=a.winding, finder=a.finder, seconds=a.seconds)
+              winding=a.winding, finder=a.finder, seconds=a.seconds, tracking=tracking_error(a.track_error))
     if a.runs == 1:
         print(json.dumps(run_one(a.seed, video=a.video, **kw), indent=1))
         return

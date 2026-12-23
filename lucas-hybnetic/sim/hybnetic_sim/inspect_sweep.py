@@ -15,9 +15,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .tracking import tracking_error
+
 
 def _one(job):
-    seed, out, medium, network, once, drive_by, driver, shape = job
+    seed, out, medium, network, once, drive_by, driver, shape, tracking = job
     from .inspect_loop import InspectConfig, run_one
     from .spotter import Spotter
     cfg = InspectConfig(glance_frames=0 if drive_by else InspectConfig.glance_frames)
@@ -26,7 +28,7 @@ def _one(job):
                             memory_frames=10 ** 9, place_seconds=1e9)
     try:
         return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=network and Spotter(network), cfg=cfg,
-                       driver=driver, shape=shape)
+                       driver=driver, shape=shape, tracking=tracking)
     except Exception as e:                                # one broken run must not lose the others
         return dict(seed=seed, error=repr(e))
 
@@ -64,6 +66,8 @@ def main():
     ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
     ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
+    ap.add_argument('--track-error', type=float, nargs=2, metavar=('MM', 'DEG'),
+                    help='error of the tip position and direction the robot goes by (camera driver only)')
     ap.add_argument('--spotter', help='folder of another spotter network')
     ap.add_argument('--no-return', action='store_true',
                     help='for comparison: do not go back to the best view, turn, or ask from memory')
@@ -75,7 +79,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     with ProcessPoolExecutor(a.workers) as pool:
-        jobs = [pool.submit(_one, (s, a.out, a.medium, a.spotter, a.no_return, a.no_stop, a.driver, a.shape))
+        jobs = [pool.submit(_one, (s, a.out, a.medium, a.spotter, a.no_return, a.no_stop, a.driver, a.shape,
+                                    tracking_error(a.track_error)))
                 for s in a.seeds or range(a.first_seed, a.first_seed + a.runs)]
         for fut in as_completed(jobs):
             r = fut.result()

@@ -23,6 +23,7 @@ import numpy as np
 from .colon_lesions import FINDINGS, NAMES
 from .doctor import ConsoleDoctor, SimDoctor, parse_instruction, parse_reply
 from .spotter import Detection
+from .tracking import tracking_error
 
 
 @dataclass
@@ -491,9 +492,10 @@ def write_log(inspector, out):
 
 def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
             unsure=0.2, cfg=None, log=True, medium='clear', checker=None, kinds=None,
-            driver='map', shape=None):
+            driver='map', shape=None, tracking=None):
     """driver: 'map' knows the tube, 'camera' does not. shape: None (the phantom), 'random' or 'winding',
-    another colon for every seed."""
+    another colon for every seed. tracking: error of the tip's position (m) and direction (rad) as the robot
+    knows it, for the camera driver only; None: exact."""
     from .colon_scene import ColonScene, World
     from .spotter import Spotter
     if out:
@@ -506,7 +508,7 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
         kw['shape'] = random_shape(seed, winding=shape == 'winding')
     if driver == 'camera':
         from .camera_scene import UnknownColonScene
-        scene = UnknownColonScene(world, rng, **kw)
+        scene = UnknownColonScene(world, rng, tracking=tracking, **kw)
     else:
         scene = ColonScene(world, rng, **kw)
     if doctor == 'ask':
@@ -523,7 +525,7 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
     ins = Inspector(scene, spotter, doc, cfg, look_for, rec, checker)
     try:
         ins.run()
-        res = dict(seed=seed, medium=medium, driver=driver, shape=shape, **score(ins),
+        res = dict(seed=seed, medium=medium, driver=driver, shape=shape, tracking=tracking, **score(ins),
                    moment_Am2=round(scene.sim.moment, 4),
                    **{k: round(v, 5) if isinstance(v, float) else v for k, v in asdict(world).items()})
         if rec:
@@ -550,6 +552,8 @@ def main():
     ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
     ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
+    ap.add_argument('--track-error', type=float, nargs=2, metavar=('MM', 'DEG'),
+                    help='error of the tip position and direction the robot goes by (camera driver only)')
     ap.add_argument('--video', action='store_true')
     ap.add_argument('--checker', choices=('spotter', 'qwen'), default='spotter', help='who decides the second look')
     ap.add_argument('--qwen-adapter', help='LoRA folder, e.g. runs/vlm_colon/adapter; none = Qwen as it comes')
@@ -562,7 +566,8 @@ def main():
         checker = QwenChecker(adapter=a.qwen_adapter, mode=a.qwen_mode)
     res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
                   str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, checker=checker,
-                  kinds=tuple(a.kinds) if a.kinds else None, driver=a.driver, shape=a.shape)
+                  kinds=tuple(a.kinds) if a.kinds else None, driver=a.driver, shape=a.shape,
+                  tracking=tracking_error(a.track_error))
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))
 
