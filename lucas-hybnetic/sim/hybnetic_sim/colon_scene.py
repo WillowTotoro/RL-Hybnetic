@@ -280,8 +280,8 @@ class ColonScene:
     CONTROL_HZ = 40.0
 
     def __init__(self, world: World, rng, lesions=None, kinds=KINDS, speed=0.010, pieces=1, view=None,
-                 grid=None, shape=None):
-        self.world, self.rng = world, rng
+                 grid=None, medium='clear', shape=None):
+        self.world, self.rng, self.medium = world, rng, medium
         solid = SHAPES[world.magnet_shape]
         cfg = inspection_config(magnet=world.magnet_mm, shell=world.tip_mm, friction=world.friction,
                                 cable=world.string_mm, cable_modulus=world.string_modulus,
@@ -298,7 +298,8 @@ class ColonScene:
         self.total = self.phantom.route_line('colon')[1][-1]
         self.nose = 0.5 * cfg['tip']['shell_length'] - LENS_RECESS
         self.end = self.total - 0.020
-        self.camera = TipCamera(self.sim, SIZE, SIZE, view or sample_view(rng), fast=True)
+        self.camera = TipCamera(self.sim, SIZE, SIZE, view or sample_view(rng, medium=medium), fast=True,
+                                fog=medium != 'clear')
         self.camera.reach = REACH
         # The camera looks out through the tip, so the tip itself is never in its picture.
         self.camera.hide = np.append(self.camera.hide, [self.sim.model.geom(n).id for n in ('tip_shell', 'tip_magnet')])
@@ -340,10 +341,15 @@ class ColonScene:
         self.hold_at = goal
         return abs(now - goal) < 0.005 and abs(now - before) < 0.010 * seconds
 
-    def hold(self, place, seconds):
+    def standoff(self, place):
+        """How far in front of the place the camera is now, m."""
+        return place.s - self.nose - self.progress()
+
+    def hold(self, place, seconds, turn=(0.0, 0.0)):
+        """Stay here with the nose towards the place, or turned away from it by (right, up) rad."""
         if self.hold_at is None or abs(self.progress() - self.hold_at) > 0.02:
             self.hold_at = self.progress()
-        self._run(seconds, 0.006, self.hold_at, self._aim(place), tol=0.007)
+        self._run(seconds, 0.006, self.hold_at, self._aim(place, turn), tol=0.007)
 
     def see(self):
         """The picture from the tip camera now."""
@@ -391,7 +397,8 @@ class ColonScene:
 
     def settings(self):
         v = self.camera.view
-        return dict(asdict(self.world), led=v.led_intensity, noise=v.noise_std)
+        return dict(asdict(self.world), led=v.led_intensity, noise=v.noise_std, medium=self.medium,
+                    sight_mm=1e3 * v.fog_end if self.medium != 'clear' else None)
 
     def problem(self):
         """Reason to stop the run because the physics can no longer be trusted, or None."""
@@ -436,13 +443,16 @@ class ColonScene:
         sim.moment, m.actuator_forcerange[0] = full, grip
         sim.insertion_target = sim.insertion
 
-    def _aim(self, place):
+    def _aim(self, place, turn=(0.0, 0.0)):
         from .colon_lesions import wall_point
         if place.ring:
             target = self.phantom.point_at('colon', place.s)[0]
         else:
             target = wall_point(self.phantom, float(np.clip(place.s, 0, self.total)), place.angle)[0]
         d = target - self.sim.tip_state().position
+        d /= np.linalg.norm(d)
+        right = np.cross(d, UP)
+        d = d + math.tan(turn[0]) * right / max(np.linalg.norm(right), 1e-6) + math.tan(turn[1]) * np.asarray(UP)
         return d / np.linalg.norm(d)
 
     def _camera_pose(self):

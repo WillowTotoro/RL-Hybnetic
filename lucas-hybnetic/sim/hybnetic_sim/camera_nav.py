@@ -285,10 +285,10 @@ def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=
     view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
     shape = random_shape(seed) if unseen else None
     if driver == 'map':
-        scene = ColonScene(world, rng, lesions=lesions, view=view, shape=shape)
+        scene = ColonScene(world, rng, lesions=lesions, view=view, shape=shape, medium=fluid)
     else:
         scene = CameraColonScene(world, rng, nav, dict(camera=Navigator, blind=BlindNavigator)[driver],
-                                 lesions=lesions, view=view, shape=shape)
+                                 lesions=lesions, view=view, shape=shape, medium=fluid)
     rec, why, reach, best_t, off, modes = None, 'time limit', 0.0, 0.0, [], {}
     if video:
         from .nav_video import NavVideo
