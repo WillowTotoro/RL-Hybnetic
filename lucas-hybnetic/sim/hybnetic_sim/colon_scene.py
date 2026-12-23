@@ -126,6 +126,7 @@ class InspectSteering(ColonSteering):
 
     HAND_FORCE = 0.10            # N, the most the hand brakes or pulls
     HOLD_BIAS = 0.006            # N, pull that keeps the body straight
+    GRIP = 0.5                   # N s/m, fingers on a string that slides out faster than they pull it
 
     def __init__(self, sim, hand=None, **kw):
         super().__init__(sim, **kw)
@@ -135,6 +136,9 @@ class InspectSteering(ColonSteering):
         self.BACK_PULL = min(self.BACK_PULL, 0.4 * self.MAX_PULL)
         self.HOLD_BIAS = min(self.HOLD_BIAS, 0.5 * self.MAX_PULL)
         self.force_unit = min(0.006, 0.4 * self.MAX_PULL)
+        m = sim.model
+        self.feed_dof = int(m.jnt_dofadr[m.actuator_trnid[0, 0]])
+        self.feed_damping = float(m.dof_damping[self.feed_dof])
         self.cue = 'hold'
 
     def reset(self):
@@ -203,6 +207,10 @@ class InspectSteering(ColonSteering):
             rate = self.hand(t, self.cue, dt)
             sim.insertion_target = float(np.clip(sim.insertion_target, sim.insertion - 0.004, sim.insertion + 0.004))
             sim.set_insertion_rate(rate)
+            # Without a grip the string coasts on after a pull back, until the tip is out of the entry.
+            # Damping only: it stops the string, it cannot push it in.
+            running_out = sim.data.qvel[self.feed_dof] < min(rate, 0.0) - 0.003
+            sim.model.dof_damping[self.feed_dof] = self.GRIP if running_out else self.feed_damping
             if not self.retrying:                       # the hand sets the speed, the magnets keep it straight
                 pull = max(self.HOLD_BIAS if sign >= 0 else 0.0, self.level if sign > 0 else 0.0)
         side = np.cross(UP, d)

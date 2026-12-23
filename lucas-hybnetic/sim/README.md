@@ -426,7 +426,7 @@ because the magnet head only moves in one plane.
 
 Fluids (`--fluid`): `clear`; `dark` sends no light back; `milky` and `bloody` glow in the LED light, so the way ahead
 is bright instead of dark. The first finder looked only for dark and failed 12 of 12 milky runs. It now has three cues
-(darker, paler, or tinted like the fluid) and uses the clearest one. Still no training.
+(darker, paler, or tinted like the fluid) and uses the clearest one, without training. The table is for that finder.
 
 Runs that reached the end, 20 shapes per column, not used while tuning (seeds 500-519, and 700-719 with `--winding`, a
 harder set with only sharp bends to and fro: 28-36 mm radius, 100-180 deg each after the first). Every row of a column has
@@ -455,6 +455,51 @@ tip position, direction and roll from the simulator.
 
 `_settle` in `colon_scene.py`: in a new shape the magnet field is ramped up over 0.6 s while the string is held.
 Switching it on at once threw the tip out of the entry in some shapes.
+
+### Full loop in unknown colons, and a trained finder
+
+`--driver camera` runs the inspection loop below without the tube: no centreline, walls, bore or length
+(`camera_scene.py`). A lesion is placed by crossing the lines of sight of several pictures; the camera drives closer
+and holds still by its own path. The known tube is used only to score the run and draw the video.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_loop --driver camera --shape random --medium milky --seed 848 --video
+    MUJOCO_GL=egl python -m hybnetic_sim.inspect_sweep --driver camera --shape winding --medium clear --first-seed 870 --runs 10
+
+- **Way ahead**: `opening_net.py`, a small network trained on 13,500 pictures, is now the default finder. The colour cues
+  above (`camera_nav --finder cues`) got lost in 2 of 9 clear loop runs, where a wall right at the lens was overexposed.
+- **Lesion finder**: `models/colon_spotter_any`, retrained on random shapes, all fluids and pictures from drives.
+
+Final test, shapes, fluids and robots not used before (random: seeds 860-869, winding: 870-879):
+
+| | Clear, random | Clear, winding | Milky, random | Milky, winding |
+|---|---|---|---|---|
+| Reached the end | 10 of 10 | 7 of 10 | 10 of 10 | 4 of 10 |
+| Broke off, tip thrown out of the entry | 0 | 1 | 0 | 4 |
+| Lesions reported | 18 of 20 | 17 of 21 | 18 of 18 | 7 of 20 |
+| Needless questions | 17 | 24 | 9 | 10 |
+| Position error, median | 6 mm | 4 mm | 4 mm | 7 mm |
+
+The remaining runs hit the 240 s limit. Driving alone in bloody fluid (25 mm sight, 20 random shapes, seeds 920-939):
+20 of 20 reached the end.
+
+**The broken-off runs** are reported as "the cable went through the wall", but the tip had left the entry first. After a
+pull back, the simulated hand did not stop the string from coasting out. A hand would, so it now has a grip
+(`InspectSteering.GRIP`; damping only, it cannot push). With the grip, four of those five
+runs were repeated and none broke off (8 of 9 lesions). On new winding shapes (seeds 880-889) it is not enough:
+
+| Winding, with grip | Clear (9 runs finished) | Milky (10 runs) |
+|---|---|---|
+| Reached the end | 5 | 8 |
+| Broke off | 4 | 2 |
+| Lesions reported | 11 of 21 | 16 of 21 |
+
+In at least four of the six runs that broke off, the tip was caught at a sharp bend 4 to 6 cm in, the magnets pulled it back to try
+again, it came loose and slid out of the entry; the slow magnets cannot catch it in time. That is a fault of the
+hand-written steering, not of the camera. Not fixed, and not compared with the known-tube driver on these shapes.
+
+**Main weakness**: normal folds close to the lens are taken for narrowings, which causes most needless questions.
+The open far end of the simulated tube is sometimes asked about too. Tip position, direction and roll still come from the
+simulator, and the motors are ideal here.
 
 ## Full inspection loop in the colon (2026-12-22)
 
