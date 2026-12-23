@@ -164,8 +164,8 @@ class UnknownColonScene(CameraColonScene):
         side, depth = np.cross(UP, axis), self.depth()
         if ring:
             s = depth + float((point - self.steer.last_p) @ axis)
-            mark = min((m for m in self.rings if abs(m.s - s) < 0.010 + 0.6 * guess), key=lambda m: abs(m.s - s),
-                       default=None)
+            mark = min((m for m in self.rings if abs(m.s - s) < 0.010 + 0.6 * guess and not self._passed(m.s)),
+                       key=lambda m: abs(m.s - s), default=None)
             if mark is None:
                 mark = Ring(s, now)
                 self.rings.append(mark)
@@ -208,8 +208,12 @@ class UnknownColonScene(CameraColonScene):
     def same_place(self, a, b):
         return self._near_points(a, b, 0.010, 0.008)
 
+    def _passed(self, s):
+        """The camera is beyond this depth, so what it sees now is something else."""
+        return self.depth() + self.nose > s + 0.008
+
     def seen_before(self, place, known):
-        return self._near_points(place, known, 0.015, 0.014)
+        return not self._passed(known.s) and self._near_points(place, known, 0.015, 0.014)
 
     def ahead(self, place):
         return place.s - self.depth()

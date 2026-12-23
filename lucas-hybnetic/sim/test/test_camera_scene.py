@@ -6,7 +6,7 @@ import pytest
 
 os.environ.setdefault('MUJOCO_GL', 'egl')
 
-from hybnetic_sim.camera_scene import Ring, UnknownColonScene, nearest_point  # noqa: E402
+from hybnetic_sim.camera_scene import Ring, SeenPlace, UnknownColonScene, nearest_point  # noqa: E402
 from hybnetic_sim.colon_scene import World  # noqa: E402
 from hybnetic_sim.colon_shapes import random_shape  # noqa: E402
 from hybnetic_sim.spotter import Detection  # noqa: E402
@@ -62,3 +62,17 @@ def test_moves_to_a_lesion_and_back_without_the_map(monkeypatch):
     blocked(scene.explore, 3.0)
     assert scene.progress() > before + 0.01 and scene.problem() is None
     scene.close()
+
+
+def test_a_second_narrowing_is_not_taken_for_the_one_just_passed():
+    """One narrowing was reported, the tip is through it, and a like one shows up ahead."""
+    from types import SimpleNamespace
+    scene = UnknownColonScene.__new__(UnknownColonScene)
+    scene.nose, scene.entry_depth, scene.zero = 0.01, 0.0, 0.0
+    axis = np.array([0.0, 0.0, 1.0])
+
+    def at(s, distance, mark): return SeenPlace(s, 0.0, distance, True, s * axis, axis, mark)
+    first, again = at(0.100, 0.015, Ring(0.100, 0.0)), at(0.125, 0.045, Ring(0.125, 0.0))
+    for depth, same in ((0.080, True), (0.105, False)):
+        scene.steer = SimpleNamespace(s=depth, heading=axis)
+        assert scene.seen_before(again, first) is same
