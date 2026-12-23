@@ -58,10 +58,12 @@ def wall_hue(d):
 def make_split(d, lab, a, rng):
     ep = d['episode']
     k = d['led_kelvin'].astype(float)
-    hue = wall_hue(d)
-    hue = (hue + 0.5) % 1.0                     # reds sit near 0/1: unwrap so the band is contiguous
-    q = np.quantile(hue, 1 - a.holdout_wall_quantile)
-    dom = ((k >= a.holdout_kelvin[0]) & (k <= a.holdout_kelvin[1])) | (hue >= q)
+    hue = (wall_hue(d) + 0.5) % 1.0             # reds sit near 0/1: unwrap so the band is contiguous
+    # One hue per episode (the wall is drawn once per episode; the image estimate varies by frame).
+    eps_u, inv = np.unique(ep, return_inverse=True)
+    ep_hue = np.array([np.median(hue[inv == j]) for j in range(len(eps_u))])
+    hot = set(eps_u[ep_hue >= np.quantile(ep_hue, 1 - a.holdout_wall_quantile)].tolist())
+    dom = ((k >= a.holdout_kelvin[0]) & (k <= a.holdout_kelvin[1])) | np.isin(ep, list(hot))
     # Whole episodes: an episode is held-out-domain if any of its frames is (LED and wall are per episode).
     dom_eps = set(np.unique(ep[dom]).tolist())
     rest = np.array(sorted(set(np.unique(ep).tolist()) - dom_eps))
@@ -161,8 +163,9 @@ def score_set(vlm, d, idx, cond, lab, train_pool, rng):
     return np.array(out)
 
 
-def report(name, s_val, y_val, s_test, d, lab, hard, test_idx, in_dom, rng, boot):
-    cut = best_cutoff(y_val, s_val)
+def report(name, s_val, y_val, s_test, d, lab, hard, test_idx, in_dom, rng, boot, cut=None):
+    if cut is None:
+        cut = best_cutoff(y_val, s_val)
     y, s = lab[test_idx], s_test
     pred = s > cut
     ep, h, t = d['episode'][test_idx], hard[test_idx], d['target'][test_idx].astype(str)
@@ -183,10 +186,9 @@ def report(name, s_val, y_val, s_test, d, lab, hard, test_idx, in_dom, rng, boot
 
 # ---------------------------------------------------------------- main
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def add_data_args(ap, out_default):
     ap.add_argument('--frames', nargs='+', default=['data/frames_lesion'], help='one or more frame folders')
-    ap.add_argument('--out', default='runs/vlm_lora')
+    ap.add_argument('--out', default=out_default)
     ap.add_argument('--model', default='Qwen/Qwen2.5-VL-7B-Instruct')
     ap.add_argument('--upscale', type=int, default=224)
     ap.add_argument('--min-px', type=int, default=30)
@@ -195,19 +197,17 @@ def main():
                     help='hold out this top fraction of wall hues')
     ap.add_argument('--test-frac', type=float, default=0.15)
     ap.add_argument('--val-frac', type=float, default=0.10)
-    ap.add_argument('--narrowing-weight', type=float, default=2.0)
-    ap.add_argument('--steps', type=int, default=3000, help='training frames seen')
-    ap.add_argument('--accum', type=int, default=8)
-    ap.add_argument('--lr', type=float, default=1e-4)
-    ap.add_argument('--rank', type=int, default=16)
+    ap.add_argument('--narrowing-weight', type=float, default=1.0,
+                    help='draw narrowing frames this many times as often (frames_narrowing already adds plenty)')
     ap.add_argument('--n-val', type=int, default=300)
     ap.add_argument('--n-test', type=int, default=600)
     ap.add_argument('--boot', type=int, default=1000)
-    ap.add_argument('--skip-base', action='store_true', help='only train and test the LoRA model')
     ap.add_argument('--seed', type=int, default=0)
-    ap.add_argument('--dry-run', action='store_true')
-    a = ap.parse_args()
 
+
+def setup(a, verbose=True):
+    """Frames, labels, split and the val/test frame picks. Same arguments and seed -> same frames,
+    so vlm_lora, cnn_baseline and vlm_holdout are scored on identical test sets."""
     rng = np.random.default_rng(a.seed)
     parts = [load_frames(f) for f in a.frames]
     keys = set.intersection(*[set(p) for p in parts])
@@ -217,12 +217,28 @@ def main():
     t = d['target'].astype(str)
     for sp in ('train', 'val', 'test'):
         m = split == sp
-        print(f'{sp:5s}: {m.sum():5d} frames, {len(np.unique(d["episode"][m])):4d} episodes, '
+        verbose and print(f'{sp:5s}: {m.sum():5d} frames, {len(np.unique(d["episode"][m])):4d} episodes, '
               f'{(m & (lab == 1)).sum():4d} positive ({(m & (lab == 1) & (t == "narrowing")).sum()} narrowing), '
               f'{(m & hard).sum():4d} hard negatives')
-    print(f'test frames from held-out LED / wall colour: {(in_dom & (split == "test")).sum()}')
+    verbose and print(f'test frames from held-out LED / wall colour: {(in_dom & (split == "test")).sum()}')
     val_idx = pick_eval(split, lab, hard, 'val', a.n_val, rng)
     test_idx = pick_eval(split, lab, hard, 'test', a.n_test, rng)
+    return d, lab, hard, split, in_dom, val_idx, test_idx, rng
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_data_args(ap, 'runs/vlm_lora')
+    ap.add_argument('--steps', type=int, default=3000, help='training frames seen')
+    ap.add_argument('--accum', type=int, default=8)
+    ap.add_argument('--lr', type=float, default=1e-4)
+    ap.add_argument('--rank', type=int, default=16)
+    ap.add_argument('--skip-base', action='store_true', help='only train and test the LoRA model')
+    ap.add_argument('--dry-run', action='store_true')
+    a = ap.parse_args()
+
+    d, lab, hard, split, in_dom, val_idx, test_idx, rng = setup(a)
+    t = d['target'].astype(str)
     train_pool = np.flatnonzero(split == 'train')
     draw = train_sampler(d, lab, hard, split, a, rng)
     if a.dry_run:

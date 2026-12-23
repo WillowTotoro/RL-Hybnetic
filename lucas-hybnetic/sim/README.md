@@ -298,6 +298,18 @@ test frames, cutoffs fitted on a validation split. `--dry-run` prints the split 
 Narrowing frames taken from inside the band (closer than 4 mm, or over 1500 target pixels) are
 left out: the image shows flat wall there, not a ring.
 
+### Baseline and new-lesion test
+
+    python -m hybnetic_sim.cnn_baseline --frames data/frames_lesion data/frames_narrowing   # same test frames as vlm_lora
+    for h in narrowing bump rough; do
+      python -m hybnetic_sim.vlm_holdout --hide $h --frames data/frames_lesion data/frames_narrowing
+    done
+
+`vlm_holdout` removes one lesion type from training, then asks Qwen about it with only its name,
+a correct description, a wrong description, a few labelled examples, or description plus examples,
+and gives a CNN trained on the other types the same examples. Cutoffs come from known-type
+validation frames only; AUROC is reported alongside.
+
 ## Colon phantom (2026-12-22)
 
 Willow's folded, S-shaped silicone tube, rebuilt from the two mould STLs (`hybnetic_sim/colon.py`,
@@ -361,3 +373,115 @@ magnet -10 %; friction -25 % and magnet +10 %. "Through" is out of 3.
   the 18x24 tip, one 5x10 at friction 0.6, one two-piece run) the cable slipped through the wall,
   which is a simulation fault. Those failures do not count as evidence about the design.
 - MuJoCo's cable needed help: overlapping wall boxes, joint armature and form drag in the water.
+
+## Full inspection loop in the colon (2026-12-22)
+
+One run does everything: drive through the folded colon in liquid, spot a possible lesion
+from a distance, stop and look, move closer, hold still and look again, ask the doctor in words, carry on, and
+write a report of what was found and where.
+
+    python -m hybnetic_sim.inspect_loop --seed 3 --video                 # simulated doctor
+    python -m hybnetic_sim.inspect_loop --seed 3 --doctor ask            # you type the doctor's answers
+    python -m hybnetic_sim.inspect_loop --look-for "only look for polyps"
+    python -m hybnetic_sim.inspect_sweep --runs 40 --out runs/inspect_sweep
+    python -m pytest -q test/test_inspect.py
+
+(`MUJOCO_GL=egl` in front on a machine without a display.) Each run folder gets `report.md`,
+`report.json`, the pictures shown to the doctor, `run.mp4` with `--video`, and `flight.npz`: every
+camera frame at 10 Hz with the time, tip pose, magnet angles and commands, the cue to the hand,
+the phase, the detection and the instruction. That is the data a learned policy would need later.
+
+| File | What it does |
+|---|---|
+| `inspect_loop.py` | The loop, the report, the log. Knows nothing about tubes: another organ needs its own scene class. |
+| `colon_scene.py` | The colon as a scene: physics, steering, the hand on the string, what varies between runs. |
+| `colon_lesions.py` | Bumps, rough patches, narrowings and red-stain decoys; pixel to wall position. |
+| `spotter.py` | Small network that finds lesions and says where in the image they are. Makes its own training frames. |
+| `qwen_check.py` | Optional: Qwen decides the second look, and screens for findings the spotter never learned (`--checker qwen`, needs a GPU). |
+| `loop_timing.py` | Computing time of one control step and one look. |
+| `doctor.py` | Understands the doctor's reply (yes, no, "that's a rough patch", closer, further, stop). Asks again if unclear. |
+
+**The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
+camera. The string cannot be pushed. The four magnets pull the tip in, and a person lets the string
+slide, holds it, or pulls it back when the loop says so. The simulated hand reacts 0.2 to 0.7 s late
+and at an uneven speed.
+
+**Why the string must be held.** With the magnets alone the tip does not stay in front of a lesion.
+It weighs a few grams or less, the drives need up to a second to change the pull, and in that time
+it moves several centimetres. With the string held it stops.
+
+**Losing a lesion again.** In the first 24 runs (seeds 200-223, clear pictures) 41 of 49 lesions were
+reported, and in 6 of the 8 misses the robot went to the right place but its second look showed nothing.
+Now, when a look is empty, the robot goes back to where it saw the lesion best, turns the nose a little
+each way, and tries closer and further. If the lesion was seen often and clearly on the way (4 frames,
+mean score 0.8) and still cannot be seen, the doctor gets the best picture from the way, with that said.
+Doubtful places get fewer looks, and no place more than about 35 s.
+
+**Fog** (`--medium clear | haze | fog | mix`). `fog` hides everything beyond 30-60 mm, `haze` beyond
+80-200 mm, in grey, brown or red. It stands for cloudy liquid in the intestine, not for blood, which is
+far more opaque. MuJoCo fog is linear with distance. In training labels, a lesion that has lost 3/4 of its contrast counts as neither there nor absent.
+
+**Results before the slowdown** (seeds 300-319, new to both versions; the same colon, lesions and robot in each column pair)
+
+| 20 runs each, 45 lesions | Fog, before | Fog, now | Clear, before | Clear, now |
+|---|---|---|---|---|
+| Lesions found and reported | 32 | 41 | 37 | 39 |
+| Bumps, of 13 | 7 | 12 | 8 | 9 |
+| Rough patches, of 18 | 11 | 15 | 15 | 16 |
+| Narrowings, of 14 | 14 | 14 | 14 | 14 |
+| Questions about nothing | 10 | 1 | 3 | 1 |
+| Reported twice | 5 | 3 | 4 | 0 |
+| Runs lost to a simulation fault | 2 | 1 | 1 | 0 |
+| Median time per run, s | 75 | 49 | 65 | 53 |
+
+"Before" is the first spotter without the extra looks. Counting only runs where neither version had a
+simulation fault: fog 32 to 37 of 39 (17 runs), clear 37 to 37 of 43 (19 runs). So the gain in fog is
+clear, and in clear fluid there is none beyond fewer needless questions and shorter runs. The two changes
+were not tested separately. The extra looks settled 9 of the 41 finds in fog and 5 of the 39 in clear fluid.
+What is still missed is mostly bumps and rough patches seen in only one to three frames.
+
+    python -m hybnetic_sim.inspect_sweep --first-seed 300 --runs 20 --medium fog      # add --no-return for the old looks
+
+**Stopping to look** (`--no-stop` to compare). Many of the lesions still missed slid past at 20-50 mm/s
+within one to three frames. Now the first sighting stops the robot: the hand holds the string and the
+camera looks for up to 1.2 s with the nose where it is. If the lesion shows again the robot goes closer,
+otherwise it drives on. It stops at most twice at one place.
+
+**Results** (seeds 400-419, new to all versions, 42 lesions, 20 runs each; commit 18852ec against 9d4a631)
+
+| | Cloudy, previous | Cloudy, no stop | Cloudy, stop | Clear, previous | Clear, no stop | Clear, stop |
+|---|---|---|---|---|---|---|
+| Lesions found and reported | 40 | 42 | 42 | 36 | 41 | 41 |
+| Reached the end | 20 | 20 | 20 | 18 | 20 | 19 |
+| Questions about nothing | 0 | 1 | 4 | 2 | 2 | 3 |
+| Reported twice | 0 | 1 | 1 | 2 | 4 | 4 |
+| Median time per run, s | 40 | 42 | 55 | 46 | 57 | 68 |
+
+"No stop" is the same code with only the stop switched off. **On these runs the stop itself found nothing
+extra** and cost 11-12 s per run. The gain over the previous version comes from the fixes made with it: every
+frame that shows the lesion counts, a lost place is also viewed with the nose straight ahead, and a dismissed
+place is reopened when it is seen clearly. Three of the six lesions the previous version missed in clear fluid
+were in one run that ran out of time. The only lesion missed with the stop is also in a run that ran out of time
+(418), stuck at the bend near 138 mm. There it asked about one lesion five times; since then a look that ends on
+a settled lesion does not lead to a new question (3 questions instead of 8 there, still stuck). That fix came
+after the test, and only that run was repeated.
+
+    python -m hybnetic_sim.inspect_sweep --first-seed 400 --runs 20 --medium fog      # add --no-stop to compare
+
+**Computing time** (`loop_timing.py`, one 2.1 GHz Xeon core, no GPU, physics and rendering left out): a control
+step takes 2.2 ms (slowest 5 % above 7.0 ms) of the 25 ms available, and a look with the spotter 6.8 ms (8.7 ms)
+of the 100 ms available. Camera, tracker, network and magnet drives add their own delays.
+
+**Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
+cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
+and piston effect 0-1, magnet strength +-15 %, drive speed 60-220 deg/s, command delay 0-0.12 s, the
+hand, LED, wall colour and camera noise.
+
+**What it still takes from the simulator**
+- The tip's true position and direction, standing in for ultrasound tracking.
+- The colon's shape. Steering follows the known centreline, and a lesion's position is where the
+  camera ray meets the known wall. Driving in a colon of unknown shape is the next step.
+- The driver is hand-written (`InspectSteering`). The trained policy ppo8 is not used: it learned the
+  branching tube with another magnet.
+- **Mild fog only.** Cloudy intestinal liquid, not blood; no foam. The fluid in the pictures and the fluid that slows the tip are set separately.
+- Lesions are painted shapes without contact. Walls are rigid.

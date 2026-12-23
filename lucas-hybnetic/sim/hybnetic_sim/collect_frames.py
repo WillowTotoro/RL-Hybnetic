@@ -61,7 +61,12 @@ class Collector:
 
     def _labels(self, img, at_decision):
         env = self.env
-        seg = env.cam.segmentation()
+        try:
+            seg = env.cam.segmentation()
+        except IndexError:
+            # Rare: MuJoCo's segmentation read-back returns an id past the scene's geom list.
+            # Without a trustworthy label the frame is skipped rather than saved as a negative.
+            return
         px = {c: 0 for c in COLOURS}
         groups = {'px_target': 0, 'px_decoy': 0, 'px_other': 0}
         for tube, b in env.beads.items():
