@@ -208,6 +208,18 @@ def test_looks_again_at_a_dismissed_place_only_when_it_is_seen_clearly():
         assert doc.asked == asked
 
 
+def test_does_not_ask_about_one_lesion_for_ever_when_its_side_is_misjudged():
+    class Turning(ToyScene):                     # every sighting seems to be on another side of the wall
+        def locate(self, det):
+            return Place(self.s + det.u, 2.0 * len(ins.findings), det.u)
+
+        def seen_before(self, a, b): return self.same_place(a, b) and (a.ring or b.ring or a.angle == b.angle)
+    scene, doc = Turning([('bump', 0.10)]), Script('yes', 'yes')
+    ins = Inspector(scene, scene, doc, InspectConfig())
+    ins.run()
+    assert ins.outcome == 'reached the end' and doc.asked == ['bump', 'bump']
+
+
 def test_turns_the_nose_when_going_back_is_not_enough():
     seen = lambda sc: (sc.turn and sc.turn[1] > 0) or (0.018 < 0.10 - sc.s < 0.040 and sc.time < 9.0)     # noqa: E731
     f, _ = _seen_only(seen)
@@ -257,7 +269,6 @@ def test_cells_and_decoding_agree_on_kind_and_place():
     p = np.eye(5)[y[0]].transpose(2, 0, 1)
     d, = decode(p)
     assert d.kind == 'rough' and d.u == pytest.approx(0.25, abs=0.04) and d.v == pytest.approx(0.69, abs=0.04)
-
 
 
 class KnownOnly:

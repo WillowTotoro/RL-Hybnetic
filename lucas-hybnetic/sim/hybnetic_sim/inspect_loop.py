@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -184,6 +184,11 @@ class Inspector:
                 continue
             known = [f for f in self.findings if self.scene.seen_before(place, f.place)]
             if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_reopened:
+                continue
+            # Settled twice at this depth, on whichever side of the wall: the side was misjudged.
+            settled = [f for f in self.findings if f.status in ('confirmed', 'rejected') and f.robot_kind == d.kind
+                       and self.scene.seen_before(replace(place, ring=True), f.place)]
+            if len(settled) >= 2:
                 continue
             for t in self.tracks:
                 if self.scene.same_place(place, t.place):
