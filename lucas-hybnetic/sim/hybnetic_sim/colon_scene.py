@@ -326,15 +326,21 @@ class ColonScene:
         self.hold_at = goal
         return abs(now - goal) < 0.005 and abs(now - before) < 0.010 * seconds
 
+    def pause(self, at, seconds):
+        """Stop at arc length `at` with the nose along the tube, easing back if the tip slid past."""
+        self.hold_at = None
+        self._run(seconds, 0.006, at, tol=0.003)
+
     def standoff(self, place):
         """How far in front of the place the camera is now, m."""
         return place.s - self.nose - self.progress()
 
     def hold(self, place, seconds, turn=(0.0, 0.0)):
-        """Stay here with the nose towards the place, or turned away from it by (right, up) rad."""
+        """Stay here with the nose towards the place, or turned away from it by (right, up) rad.
+        turn=None: the nose along the tube, as while driving."""
         if self.hold_at is None or abs(self.progress() - self.hold_at) > 0.02:
             self.hold_at = self.progress()
-        self._run(seconds, 0.006, self.hold_at, self._aim(place, turn), tol=0.007)
+        self._run(seconds, 0.006, self.hold_at, None if turn is None else self._aim(place, turn), tol=0.007)
 
     def see(self):
         """The picture from the tip camera now."""

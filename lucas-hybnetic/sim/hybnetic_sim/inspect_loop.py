@@ -5,7 +5,7 @@
     python -m hybnetic_sim.inspect_loop --look-for "only look for polyps please"
 
 The Inspector below knows nothing about tubes or magnets. It works on a scene with explore,
-approach, hold, standoff, see, locate, same_place, seen_before, inspectable, ahead, progress,
+pause, approach, hold, standoff, see, locate, same_place, seen_before, inspectable, ahead, progress,
 finished, state and problem (see colon_scene), a spotter with detect(image), and a doctor with answer(...).
 
 Every run folder gets report.md, report.json, the pictures shown to the doctor, and flight.npz: each
@@ -29,24 +29,42 @@ class InspectConfig:
     look_hz: float = 10.0
     spot_score: float = 0.5          # one frame: worth remembering
     spot_hits: int = 2               # frames that must agree before turning towards it
+    # Something in a single frame: stop there and look for this many frames before going on.
+    glance_frames: int = 12          # 0 = do not stop
+    glance_enough: int = 5           # sightings that end the stop early
+    max_glances: int = 2             # at the same place
     confirm_score: float = 0.6       # mean over the second look
     look_frames: int = 8
     settle_frames: int = 6           # wait for the hand to stop before those
     # m from camera to lesion for the second look. If it shows nothing: go back to where the lesion
     # was seen best on the way ('best'), turn the nose there, then closer (behind a fold), then back.
     standoffs: tuple = (0.015, 'best', 0.008, 0.024)
-    turns: tuple = ((0.26, 0.0), (-0.26, 0.0), (0.0, 0.26), (0.0, -0.26))   # rad, right and up
+    # None = nose along the tube, as it was when the lesion was seen.
+    turns: tuple = (None, (0.26, 0.0), (-0.26, 0.0), (0.0, 0.26), (0.0, -0.26))   # rad, right and up
     # Turning, looking from further back, and showing the doctor the best picture from the way are
     # only for places seen this often and this clearly on the way. False alarms rarely are.
     memory_frames: int = 4
     memory_score: float = 0.8
     place_seconds: float = 35.0      # after this long at one place, take no further position
     max_dismissals: int = 2          # a place dismissed once gets another chance if it is seen again
+    max_reopened: int = 4            # and more chances if it is then seen often and clearly
     closer_step: float = 0.005
     nearer_by: float = 0.015         # m; something this much nearer than the target is looked at first
     approach_timeout: float = 15.0
     max_questions: int = 3
     max_seconds: float = 240.0
+
+
+@dataclass
+class Track:
+    """Something seen in one or more frames, not yet looked at."""
+    place: object
+    first: float                     # time
+    distance: float                  # m, when first seen
+    last: float = 0.0
+    seen: list = field(default_factory=list)     # (kind, score) of every frame that showed it
+    best: dict | None = None
+    dismissed: int = 0               # how often this place was dismissed before
 
 
 @dataclass
@@ -80,7 +98,8 @@ class Inspector:
         self.kinds = parse_instruction(instruction)
         self.on_frame = on_frame
         self.findings: list[Finding] = []
-        self.tracks = []                       # [place, hits, last seen, first seen, first distance]
+        self.tracks: list[Track] = []
+        self.glanced = []                      # places it stopped for
         self.phase, self.caption = 'explore', ''
         self.log = []
         self.image, self.dets = None, []
@@ -114,7 +133,7 @@ class Inspector:
             while not self.scene.finished():
                 self.phase, self.caption = 'explore', ''
                 self.scene.explore(self.dt)
-                track = self._spot(self._look())
+                track = self._spot(self._look()) or self._glance()
                 while track:
                     track = self._inspect(track)
             self.outcome = 'reached the end'
@@ -123,11 +142,11 @@ class Inspector:
         self.phase = 'done'
         return self.findings
 
-    def _spot(self, dets, target=None):
+    def _spot(self, dets, target=None, wait=False):
         """Remember what is seen, and return a new place once it was seen often enough. With a
-        target, only places clearly nearer than that count."""
+        target, only places clearly nearer than that count. wait: only remember."""
         now = self.scene.time
-        self.tracks = [t for t in self.tracks if now - t[2] < 1.5]
+        self.tracks = [t for t in self.tracks if now - t.last < 1.5]
         for d in dets:
             if d.kind not in self.kinds:
                 continue
@@ -138,27 +157,52 @@ class Inspector:
                            self.scene.ahead(place) > self.scene.ahead(target) - self.cfg.nearer_by):
                 continue
             known = [f for f in self.findings if self.scene.seen_before(place, f.place)]
-            if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_dismissals:
+            if any(f.status != 'dismissed' for f in known) or len(known) >= self.cfg.max_reopened:
                 continue
             for t in self.tracks:
-                if self.scene.same_place(place, t[0]):
-                    if place.distance <= t[0].distance:
-                        t[0] = place
-                    t[1], t[2] = t[1] + 1, now
+                if self.scene.same_place(place, t.place):
+                    if place.distance <= t.place.distance:
+                        t.place = place
                     break
             else:
-                self.tracks.append([place, 1, now, now, place.distance])
-        ready = [t for t in self.tracks if t[1] >= self.cfg.spot_hits]
+                t = Track(place, now, place.distance)
+                self.tracks.append(t)
+            t.last, t.dismissed = now, len(known)
+            self._keep_view(t, d, place)
+        return None if wait else self._ready()
+
+    def _ready(self):
+        ready = [t for t in self.tracks if len(t.seen) >= self.cfg.spot_hits and
+                 (t.dismissed < self.cfg.max_dismissals or self._convincing(t))]
         if not ready:
             return None
         self.tracks = []
-        return min(ready, key=lambda t: t[0].distance)
+        return min(ready, key=lambda t: t.place.distance)
+
+    def _glance(self):
+        """Something new in this one frame: stop where it was seen and look before driving on."""
+        def often(place):
+            return sum(self.scene.same_place(place, g) for g in self.glanced) >= self.cfg.max_glances
+        new = [t for t in self.tracks if t.last == self.scene.time and t.dismissed < self.cfg.max_dismissals
+               and not often(t.place)]
+        if not self.cfg.glance_frames or not new:
+            return None
+        t = min(new, key=lambda t: t.place.distance)
+        self.glanced.append(t.place)
+        self.phase, self.caption = 'glance', f'Something {t.place.describe()}. Stopping to look.'
+        at = self.scene.progress()
+        for _ in range(self.cfg.glance_frames):
+            self.scene.pause(at, self.dt)
+            self._spot(self._look(), wait=True)
+            if len(t.seen) >= self.cfg.glance_enough:
+                break
+        return self._ready()
 
     def _inspect(self, track):
         """Go and look at one place. Returns a nearer place if one turned up on the way there; the
         first is then left for later, and will be spotted again."""
-        place, _, _, first, dist = track
-        f = Finding(place, '', 0.0, spotted_at=first, spotted_from=dist)
+        f = Finding(track.place, '', 0.0, spotted_at=track.first, spotted_from=track.distance,
+                    seen=list(track.seen), best=track.best)
         t0 = self.scene.time
         for k, step in enumerate(self.cfg.standoffs):
             standoff = step
@@ -207,7 +251,7 @@ class Inspector:
     def _keep_view(self, f, det, place):
         """Note a frame that shows the place. The best one is sure and shows it large."""
         f.seen.append((det.kind, det.score))
-        value = det.score * np.sqrt(det.size)
+        value = float(det.score * np.sqrt(det.size))
         if f.best is None or value > f.best['value']:
             f.best = dict(value=value, score=det.score, place=place, picture=self.image,
                           truth=self.scene.truth_at(det), standoff=self.scene.standoff(place))
@@ -235,16 +279,17 @@ class Inspector:
         hits = [h for h in hits if self.scene.same_place(h[1], place)]
         return max(hits, key=lambda h: h[0].score) if hits else None
 
-    def _second_look(self, f, turn=None):
+    def _second_look(self, f, turn=(0.0, 0.0)):
         """Hold still, look at several frames, and average. True if it is still a lesion."""
         self.phase, self.caption = 'second look', f'Looking again {f.place.describe()}.'
-        how = {'turn': turn} if turn else {}
         for _ in range(self.cfg.settle_frames):
-            self.scene.hold(f.place, self.dt, **how)
-            self._look()
+            self.scene.hold(f.place, self.dt, turn)
+            hit = self._matching(self._look(), f.place)
+            if hit:                                        # too early to judge, but worth remembering
+                self._keep_view(f, *hit)
         votes, best = {}, None
         for _ in range(self.cfg.look_frames):
-            self.scene.hold(f.place, self.dt, **how)
+            self.scene.hold(f.place, self.dt, turn)
             hit = self._matching(self._look(), f.place)
             if hit:
                 det, place = hit
