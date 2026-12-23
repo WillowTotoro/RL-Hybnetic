@@ -458,8 +458,8 @@ Switching it on at once threw the tip out of the entry in some shapes.
 
 ## Full inspection loop in the colon (2026-12-22)
 
-One run does everything: drive through the folded colon in blood-like fluid, spot a possible lesion
-from a distance, move closer, hold still and look again, ask the doctor in words, carry on, and
+One run does everything: drive through the folded colon in liquid, spot a possible lesion
+from a distance, stop and look, move closer, hold still and look again, ask the doctor in words, carry on, and
 write a report of what was found and where.
 
     python -m hybnetic_sim.inspect_loop --seed 3 --video                 # simulated doctor
@@ -479,6 +479,8 @@ the phase, the detection and the instruction. That is the data a learned policy 
 | `colon_scene.py` | The colon as a scene: physics, steering, the hand on the string, what varies between runs. |
 | `colon_lesions.py` | Bumps, rough patches, narrowings and red-stain decoys; pixel to wall position. |
 | `spotter.py` | Small network that finds lesions and says where in the image they are. Makes its own training frames. |
+| `qwen_check.py` | Optional: Qwen decides the second look, and screens for findings the spotter never learned (`--checker qwen`, needs a GPU). |
+| `loop_timing.py` | Computing time of one control step and one look. |
 | `doctor.py` | Understands the doctor's reply (yes, no, "that's a rough patch", closer, further, stop). Asks again if unclear. |
 
 **The robot** is a soft silicone string (about 1 mm) with a tip that carries an N52 magnet and a
@@ -498,10 +500,10 @@ mean score 0.8) and still cannot be seen, the doctor gets the best picture from 
 Doubtful places get fewer looks, and no place more than about 35 s.
 
 **Fog** (`--medium clear | haze | fog | mix`). `fog` hides everything beyond 30-60 mm, `haze` beyond
-80-200 mm, in grey, brown or red. MuJoCo fog is linear with distance, and real whole blood is far more
-opaque. In training labels, a lesion that has lost 3/4 of its contrast counts as neither there nor absent.
+80-200 mm, in grey, brown or red. It stands for cloudy liquid in the intestine, not for blood, which is
+far more opaque. MuJoCo fog is linear with distance. In training labels, a lesion that has lost 3/4 of its contrast counts as neither there nor absent.
 
-**Results** (seeds 300-319, new to both versions; the same colon, lesions and robot in each column pair)
+**Results before the slowdown** (seeds 300-319, new to both versions; the same colon, lesions and robot in each column pair)
 
 | 20 runs each, 45 lesions | Fog, before | Fog, now | Clear, before | Clear, now |
 |---|---|---|---|---|
@@ -522,6 +524,36 @@ What is still missed is mostly bumps and rough patches seen in only one to three
 
     python -m hybnetic_sim.inspect_sweep --first-seed 300 --runs 20 --medium fog      # add --no-return for the old looks
 
+**Stopping to look** (`--no-stop` to compare). Many of the lesions still missed slid past at 20-50 mm/s
+within one to three frames. Now the first sighting stops the robot: the hand holds the string and the
+camera looks for up to 1.2 s with the nose where it is. If the lesion shows again the robot goes closer,
+otherwise it drives on. It stops at most twice at one place.
+
+**Results** (seeds 400-419, new to all versions, 42 lesions, 20 runs each; commit 18852ec against 9d4a631)
+
+| | Cloudy, previous | Cloudy, no stop | Cloudy, stop | Clear, previous | Clear, no stop | Clear, stop |
+|---|---|---|---|---|---|---|
+| Lesions found and reported | 40 | 42 | 42 | 36 | 41 | 41 |
+| Reached the end | 20 | 20 | 20 | 18 | 20 | 19 |
+| Questions about nothing | 0 | 1 | 4 | 2 | 2 | 3 |
+| Reported twice | 0 | 1 | 1 | 2 | 4 | 4 |
+| Median time per run, s | 40 | 42 | 55 | 46 | 57 | 68 |
+
+"No stop" is the same code with only the stop switched off. **On these runs the stop itself found nothing
+extra** and cost 11-12 s per run. The gain over the previous version comes from the fixes made with it: every
+frame that shows the lesion counts, a lost place is also viewed with the nose straight ahead, and a dismissed
+place is reopened when it is seen clearly. Three of the six lesions the previous version missed in clear fluid
+were in one run that ran out of time. The only lesion missed with the stop is also in a run that ran out of time
+(418), stuck at the bend near 138 mm. There it asked about one lesion five times; since then a look that ends on
+a settled lesion does not lead to a new question (3 questions instead of 8 there, still stuck). That fix came
+after the test, and only that run was repeated.
+
+    python -m hybnetic_sim.inspect_sweep --first-seed 400 --runs 20 --medium fog      # add --no-stop to compare
+
+**Computing time** (`loop_timing.py`, one 2.1 GHz Xeon core, no GPU, physics and rendering left out): a control
+step takes 2.2 ms (slowest 5 % above 7.0 ms) of the 25 ms available, and a look with the spotter 6.8 ms (8.7 ms)
+of the 100 ms available. Camera, tracker, network and magnet drives add their own delays.
+
 **Varied in every run** (`World.sample`): friction 0.1-0.4, string 0.7-1.5 mm and 1-10 MPa, magnet
 cylinder / ring / sphere of 3-6 mm diameter and 3-10 mm length, fluid 1.3-12 mPa s, 1000-1130 kg/m3
 and piston effect 0-1, magnet strength +-15 %, drive speed 60-220 deg/s, command delay 0-0.12 s, the
@@ -533,7 +565,7 @@ hand, LED, wall colour and camera noise.
   camera ray meets the known wall. Driving in a colon of unknown shape is the next step.
 - The driver is hand-written (`InspectSteering`). The trained policy ppo8 is not used: it learned the
   branching tube with another magnet.
-- **Mild fog only.** See above. The fluid in the pictures and the fluid that slows the tip are set separately.
+- **Mild fog only.** Cloudy intestinal liquid, not blood; no foam. The fluid in the pictures and the fluid that slows the tip are set separately.
 - Lesions are painted shapes without contact. Walls are rigid.
 
 ## Real motor speed (2026-12-23)
@@ -565,7 +597,7 @@ Driving through the phantom by the known centreline, no pictures, 20 robots not 
 | Real, old steering | 19 of 20 | 48 s | 69 % | 118 mm/s |
 | Real, new steering | 20 of 20 | 21 s | 32 % | 78 mm/s |
 
-The whole inspection loop in fog, 12 fresh robots (seeds 1300-1311, 26 lesions; too few to separate the rows):
+The whole inspection loop in fog, 12 fresh robots (seeds 1300-1311, 26 lesions; too few to separate the rows, with the loop as of commit 14019e2):
 
 | Motors | Reached the end | Lesions reported | Needless questions | Median time |
 |---|---|---|---|---|

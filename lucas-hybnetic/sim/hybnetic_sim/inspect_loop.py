@@ -22,6 +22,7 @@ import numpy as np
 
 from .colon_lesions import FINDINGS, NAMES
 from .doctor import ConsoleDoctor, SimDoctor, parse_instruction, parse_reply
+from .spotter import Detection
 
 
 @dataclass
@@ -53,6 +54,9 @@ class InspectConfig:
     approach_timeout: float = 15.0
     max_questions: int = 3
     max_seconds: float = 240.0
+    # With a checker (Qwen): every this many frames while driving, ask it about findings the spotter
+    # was never taught. 5 at 10 Hz = twice a second.
+    screen_every: int = 5
 
 
 @dataclass
@@ -84,6 +88,7 @@ class Finding:
     seen: list = field(default_factory=list)     # (kind, score) of every frame that showed it on the way
     best: dict | None = None         # the best of those views
     how: str = ''                    # which look settled it: a standoff in mm, 'best', 'turn' or 'memory'
+    spotter_score: float | None = None   # with a checker: the spotter's own mean over the same frames
 
 
 class Stop(Exception):
@@ -91,8 +96,9 @@ class Stop(Exception):
 
 
 class Inspector:
-    def __init__(self, scene, spotter, doctor, cfg=None, instruction='', on_frame=None):
+    def __init__(self, scene, spotter, doctor, cfg=None, instruction='', on_frame=None, checker=None):
         self.scene, self.spotter, self.doctor = scene, spotter, doctor
+        self.checker = checker               # None: the spotter's votes decide the second look
         self.cfg = cfg or InspectConfig()
         self.instruction = instruction
         self.kinds = parse_instruction(instruction)
@@ -104,11 +110,17 @@ class Inspector:
         self.log = []
         self.image, self.dets = None, []
         self.outcome = None
+        self.ticks = 0
+        self.unknown = tuple(k for k in self.kinds if k not in FINDINGS)   # only a checker can see these
 
     # ------------------------------------------------------------- one tick
     def _look(self):
         self.image = self.scene.see()
         self.dets = [d for d in self.spotter.detect(self.image, self.cfg.spot_score)]
+        self.ticks += 1
+        if (self.checker and self.unknown and self.phase in ('explore', 'glance')
+                and self.ticks % self.cfg.screen_every == 1):
+            self.dets += self._screen()
         best = next((d for d in self.dets if d.kind in self.kinds), None)
         self.log.append(dict(image=self.image, t=self.scene.time, phase=self.phase,
                              detection=[best.score, best.u, best.v] if best else [0.0, 0.0, 0.0],
@@ -121,6 +133,20 @@ class Inspector:
         if self.scene.time > self.cfg.max_seconds:
             raise Stop('time limit')
         return self.dets
+
+    def _screen(self):
+        """Ask the checker about findings the spotter never learned. On a yes, pause and ask again
+        about each quarter of a fresh picture, to point at it: the image centre lands on a far wall."""
+        out = []
+        for kind, s in self.checker.screen(self.image, self.unknown):
+            at = self.scene.progress()
+            self.scene.pause(at, self.dt)
+            u, v, q, seconds = self.checker.where(self.scene.see(), kind)
+            for _ in range(int(round(seconds * self.cfg.look_hz))):      # its time, standing still
+                self.scene.pause(at, self.dt)
+            if q >= self.cfg.spot_score:
+                out.append(Detection(kind, min(s, q), u, v, 0.05))
+        return out
 
     @property
     def dt(self):
@@ -226,6 +252,13 @@ class Inspector:
                 f.status, f.time = 'dismissed', self.scene.time
                 self.findings.append(f)
                 return None
+        # It set off for a new place but the look ended on one already settled, for example because the
+        # tip got stuck on the way. Do not ask again; count the new place as looked at.
+        if any(g.status != 'dismissed' and g.robot_kind == f.robot_kind and self.scene.seen_before(f.place, g.place)
+               for g in self.findings):
+            f.place, f.status, f.time = track.place, 'dismissed', self.scene.time
+            self.findings.append(f)
+            return None
         self.findings.append(f)
         self._ask(f, standoff)
         return None
@@ -287,6 +320,8 @@ class Inspector:
             hit = self._matching(self._look(), f.place)
             if hit:                                        # too early to judge, but worth remembering
                 self._keep_view(f, *hit)
+        if self.checker:
+            return self._checked_look(f, turn)
         votes, best = {}, None
         for _ in range(self.cfg.look_frames):
             self.scene.hold(f.place, self.dt, turn)
@@ -302,6 +337,30 @@ class Inspector:
             return False
         f.robot_kind = max(votes, key=votes.get)
         f.place, f.picture, f.closest = best[1], best[2], best[1].distance
+        return True
+
+    def _checked_look(self, f, turn):
+        """The second look by the checker: it sees the held-still frames and the doctor's words."""
+        from .spotter import SIZE
+        frames, hits, truths = [], [], []
+        for _ in range(self.cfg.look_frames):
+            self.scene.hold(f.place, self.dt, turn)
+            hit = self._matching(self._look(), f.place)
+            frames.append(self.image)
+            hits.append(hit)
+            # Which lesion is really in view, for scoring only: under the detection, else the largest.
+            centre = Detection('', 1.0, 0.5, 0.5, 0.0)
+            truths.append(self.scene.truth_at(hit[0]) if hit else self.scene.truth_at(centre, slack=SIZE // 2))
+        f.spotter_score = sum(h[0].score for h in hits if h) / self.cfg.look_frames
+        kind, s, i, seconds = self.checker.check(frames, self.kinds, self.instruction)
+        self.caption = f'Checked: {NAMES[kind]}, {s:.0%}.'
+        self._wait(f.place, seconds)                       # its thinking time, holding still
+        f.score = s
+        if s < self.cfg.confirm_score:
+            return False
+        hit = hits[i] or next((h for h in hits if h), None)
+        place = hit[1] if hit else f.place
+        f.robot_kind, f.place, f.picture, f.closest, f.truth = kind, place, frames[i], place.distance, truths[i]
         return True
 
     def _ask(self, f, standoff):
@@ -362,7 +421,8 @@ def score(inspector):
     return dict(outcome=inspector.outcome, finished=inspector.outcome == 'reached the end',
                 lesions=len(real), reported=len(hit), named_right_by_robot=len(named),
                 passed_unreported=sum(items[i]['s'] < reach and i not in hit for i in real),
-                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked) - len(rim), open_end_questions=len(rim),
+                asked=len(asked), needless_questions=sum(f.truth not in real for f in asked) - len(rim),
+                open_end_questions=len(rim),
                 duplicates=len([f for f in confirmed if f.truth in real]) - len(hit),
                 settled_by=[f.how for f in confirmed],
                 dismissed=sum(f.status == 'dismissed' for f in inspector.findings),
@@ -389,7 +449,8 @@ def write_report(inspector, out, result=None):
                             spotted_from_mm=round(1e3 * f.spotted_from, 1), dialogue=f.dialogue, picture=pic,
                             settled_by=f.how, seen_frames=len(f.seen),
                             seen_score=round(float(np.mean([s for _, s in f.seen])), 3) if f.seen else 0.0,
-                            truth=f.truth if f.truth is not None else (f.best or {}).get('truth')))
+                            truth=f.truth if f.truth is not None else (f.best or {}).get('truth'),
+                            **({} if f.spotter_score is None else dict(spotter_score=round(f.spotter_score, 3)))))
     ok = [r for r in records if r['status'] == 'confirmed']
     for r in ok:
         said = ' / '.join(d['doctor'] for d in r['dialogue'])
@@ -429,7 +490,8 @@ def write_log(inspector, out):
 
 
 def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, video=None, spotter=None,
-            unsure=0.2, cfg=None, log=True, medium='clear', driver='map', shape=None, motors='flat'):
+            unsure=0.2, cfg=None, log=True, medium='clear', checker=None, kinds=None,
+            driver='map', shape=None, motors='flat'):
     """driver: 'map' knows the tube, 'camera' does not. shape: None (the phantom), 'random' or 'winding',
     another colon for every seed. motors: 'real' = the control loop of the Hybnetic computer (motors.py)."""
     from .colon_scene import ColonScene, World
@@ -438,7 +500,7 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
         Path(out).mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     world = World.sample(rng, motors=motors) if vary else World(motors=motors)
-    kw = dict(lesions=lesions, medium=medium)
+    kw = dict(lesions=lesions, medium=medium, **({'kinds': kinds} if kinds else {}))
     if shape:
         from .colon_shapes import random_shape
         kw['shape'] = random_shape(seed, winding=shape == 'winding')
@@ -458,10 +520,11 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
     if spotter is None:                                   # the second one was trained on many colons, not one
         models = Path(__file__).resolve().parents[1] / 'models'
         spotter = Spotter(models / ('colon_spotter_any' if driver == 'camera' or shape else 'colon_spotter'))
-    ins = Inspector(scene, spotter, doc, cfg, look_for, rec)
+    ins = Inspector(scene, spotter, doc, cfg, look_for, rec, checker)
     try:
         ins.run()
-        res = dict(seed=seed, medium=medium, driver=driver, shape=shape, **score(ins), moment_Am2=round(scene.sim.moment, 4),
+        res = dict(seed=seed, medium=medium, driver=driver, shape=shape, **score(ins),
+                   moment_Am2=round(scene.sim.moment, 4),
                    **{k: round(v, 5) if isinstance(v, float) else v for k, v in asdict(world).items()})
         if rec:
             rec.finish(ins)
@@ -489,10 +552,18 @@ def main():
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
     ap.add_argument('--motors', default='flat', choices=('flat', 'real'), help='real: as slow as the Hybnetic motor settings')
     ap.add_argument('--video', action='store_true')
+    ap.add_argument('--checker', choices=('spotter', 'qwen'), default='spotter', help='who decides the second look')
+    ap.add_argument('--qwen-adapter', help='LoRA folder, e.g. runs/vlm_colon/adapter; none = Qwen as it comes')
+    ap.add_argument('--qwen-mode', default='both', choices=('name', 'correct', 'both'))
+    ap.add_argument('--kinds', nargs='+', help='lesion kinds to place, e.g. bump bleeding decoy (default: the known ones)')
     a = ap.parse_args()
+    checker = None
+    if a.checker == 'qwen':
+        from .qwen_check import QwenChecker
+        checker = QwenChecker(adapter=a.qwen_adapter, mode=a.qwen_mode)
     res = run_one(a.seed, a.out, a.look_for, a.doctor, not a.nominal, a.lesions,
-                  str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, driver=a.driver, shape=a.shape,
-                  motors=a.motors)
+                  str(Path(a.out) / 'run.mp4') if a.video else None, medium=a.medium, checker=checker,
+                  kinds=tuple(a.kinds) if a.kinds else None, driver=a.driver, shape=a.shape, motors=a.motors)
     print((Path(a.out) / 'report.md').read_text())
     print(json.dumps(res, indent=1))
 
