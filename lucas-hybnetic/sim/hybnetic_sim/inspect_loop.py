@@ -455,7 +455,10 @@ def run_one(seed, out=None, look_for='', doctor='sim', vary=True, lesions=None, 
     if video:
         from .inspect_video import InspectVideo
         rec = InspectVideo(video, scene)
-    ins = Inspector(scene, spotter or Spotter(), doc, cfg, look_for, rec)
+    if spotter is None:                                   # the second one was trained on many colons, not one
+        models = Path(__file__).resolve().parents[1] / 'models'
+        spotter = Spotter(models / ('colon_spotter_any' if driver == 'camera' or shape else 'colon_spotter'))
+    ins = Inspector(scene, spotter, doc, cfg, look_for, rec)
     try:
         ins.run()
         res = dict(seed=seed, medium=medium, driver=driver, shape=shape, **score(ins), moment_Am2=round(scene.sim.moment, 4),

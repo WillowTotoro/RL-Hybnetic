@@ -234,9 +234,10 @@ def collect_shapes(frames, seed, per_shape=60):
     return tuple(np.array(x[:frames]) for x in (imgs, maps, scene, way))
 
 
-def collect_driven(frames, seed, spotter=None, medium='mix'):
+def collect_driven(frames, seed, spotter=None, medium='mix', shapes=False):
     """Like collect, but from full inspection runs: the views, mistakes included, that the robot
-    really gets when it drives with the current network. Training on these removes most false alarms."""
+    really gets when it drives with the current network. Training on these removes most false alarms.
+    shapes: another unknown colon every run, half of the runs in milky fluid."""
     from .colon_scene import ColonScene, World
     from .doctor import SimDoctor
     from .inspect_loop import InspectConfig, Inspector
@@ -244,7 +245,13 @@ def collect_driven(frames, seed, spotter=None, medium='mix'):
     k = 0
     while len(imgs) < frames:
         rng = np.random.default_rng([seed, k])
-        sc = ColonScene(World.sample(rng), rng, medium=medium)
+        if shapes:
+            from .camera_scene import UnknownColonScene
+            from .colon_shapes import random_shape
+            sc = UnknownColonScene(World.sample(rng), rng, medium='milky' if k % 2 else medium,
+                                   shape=random_shape(200_000 + 1000 * (seed % 1000) + k, winding=bool(k % 4 > 1)))
+        else:
+            sc = ColonScene(World.sample(rng), rng, medium=medium)
         last = [None]
 
         def keep(ins):
@@ -433,6 +440,7 @@ def main():
                         'bleeding,mass for vlm_colon. Label values: 1 + colon_lesions.ALL_KINDS index')
     c.add_argument('--driven', action='store_true', help='take the frames from inspection runs with the current network')
     c.add_argument('--shapes', action='store_true', help='in random colon shapes and any fluid, for opening_net too')
+    c.add_argument('--start', help='with --driven: folder of the network that drives')
     c.add_argument('--name', default='colon', help='file prefix: <name>_w<worker>.npz')
     t = sub.add_parser('train')
     t.add_argument('--frames', default='data/colon_frames')
@@ -444,11 +452,12 @@ def main():
     if a.cmd == 'collect':
         kinds = tuple(a.kinds.split(',')) if a.kinds else None
         extra = {}
-        if a.shapes:
+        if a.driven:
+            x, m, s = collect_driven(a.frames, a.first_seed + 5000 + a.worker, Spotter(a.start), a.medium, a.shapes)
+        elif a.shapes:
             x, m, s, extra['way'] = collect_shapes(a.frames, a.first_seed + a.worker)
         else:
-            x, m, s = collect_driven(a.frames, a.first_seed + 5000 + a.worker, medium=a.medium) if a.driven else \
-                collect(a.frames, a.first_seed + 1000 + a.worker, a.medium, kinds)
+            x, m, s = collect(a.frames, a.first_seed + 1000 + a.worker, a.medium, kinds)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s, **extra)
         print(f'worker {a.worker}: {len(x)} frames, {np.mean([q.any() for q in m]):.0%} with a lesion in view')

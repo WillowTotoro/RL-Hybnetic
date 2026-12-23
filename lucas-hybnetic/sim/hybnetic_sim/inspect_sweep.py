@@ -25,7 +25,7 @@ def _one(job):
         cfg = InspectConfig(glance_frames=cfg.glance_frames, standoffs=(0.015, 0.008, 0.024), turns=(),
                             memory_frames=10 ** 9, place_seconds=1e9)
     try:
-        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=Spotter(network), cfg=cfg,
+        return run_one(seed, str(Path(out) / f'run_{seed:03d}'), medium=medium, spotter=network and Spotter(network), cfg=cfg,
                        driver=driver, shape=shape)
     except Exception as e:                                # one broken run must not lose the others
         return dict(seed=seed, error=repr(e))
