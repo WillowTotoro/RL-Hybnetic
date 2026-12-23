@@ -180,8 +180,8 @@ class SimRobot:
 
 # ------------------------------------------------------------------ the link to the real magnets
 class NoLink:
-    """Stands in for the connection to the computer that runs the Hybnetic motor drivers, which does
-    not exist yet. It sends nothing. The real one has the same members:
+    """Stands in for the connection to the computer that runs the Hybnetic motor drivers. It sends
+    nothing. The real one, HybneticLink in hybnetic_link.py, has the same members:
 
     state       'off', 'connecting', 'on' or 'failed'
     text        one sentence for the doctor
@@ -524,14 +524,23 @@ def main():
     ap.add_argument('--seed', type=int, default=0, help='the first simulated case; each task takes the next one')
     ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
+    ap.add_argument('--hybnetic', action='store_true',
+                    help='"Connect to Hybnetic" opens the real link (hybnetic_link.py, needs ROS 2)')
     a = ap.parse_args()
-    session = Session(SimRobot(a.seed, a.medium, not a.nominal), a.out)
+    link = None
+    if a.hybnetic:
+        from .hybnetic_link import HybneticLink
+        link = HybneticLink()
+    session = Session(SimRobot(a.seed, a.medium, not a.nominal), a.out, link=link)
     server = serve(session, a.host, a.port)
     print(f'Open http://localhost:{server.server_port} in a browser. Ctrl+C ends it.', flush=True)
     try:
         session.work()
     except KeyboardInterrupt:
         session.closing = True
+        if session.link.state == 'on':
+            session.link.disconnect()              # it stops the magnets first, and needs a moment for that
+            time.sleep(1.0)
         server.shutdown()
 
 
