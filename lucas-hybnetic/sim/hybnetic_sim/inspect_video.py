@@ -9,7 +9,7 @@ from .colon_lesions import NAMES, wall_point
 from .colon_video import VideoWriter
 
 INK = (30, 30, 30)
-PHASES = {'explore': ('Exploring', (70, 110, 160)), 'approach': ('Moving closer', (200, 120, 20)),
+PHASES = {'explore': ('Exploring', (70, 110, 160)), 'glance': ('Stopping to look', (30, 130, 140)), 'approach': ('Moving closer', (200, 120, 20)),
           'second look': ('Second look', (150, 80, 170)), 'ask doctor': ('Asking the doctor', (180, 50, 50)),
           'done': ('Report', (40, 130, 70))}
 STATUS = {'confirmed': (40, 150, 70), 'rejected': (130, 130, 130), 'dismissed': (180, 180, 180),

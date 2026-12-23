@@ -93,6 +93,7 @@ class UnknownColonScene(CameraColonScene):
         self.entry_depth, self.zero = self.start, self.steer.s      # the hand put the tip in this far
         self.landmarks, self.rings = [], []
         self.limit = None
+        self.paused = None                                 # (what the loop calls this stop, own count there)
         self._frame = (None, [])
 
     # ------------------------------------------------------------- moving
@@ -100,8 +101,8 @@ class UnknownColonScene(CameraColonScene):
         self._run(seconds, speed, self.limit if goal is None else goal, aim)
 
     def explore(self, seconds):
-        if self.hold_at is not None:                       # it was standing still: nothing it noted then counts
-            self.hold_at = None
+        if self.hold_at is not None or self.paused:        # it was standing still: nothing it noted then counts
+            self.hold_at = self.paused = None
             self.nav.resume()
         super().explore(seconds)
 
@@ -124,6 +125,13 @@ class UnknownColonScene(CameraColonScene):
         self.hold_at = goal
         return abs(st.s - goal) < 0.005 and abs(st.s - before) < 0.010 * seconds
 
+    def pause(self, at, seconds):
+        """Stop here. `at` is the true depth, so it only serves to tell one stop from the next."""
+        if self.paused is None or self.paused[0] != at:
+            self.paused = at, self.steer.s
+        self.hold_at = None
+        self._run(seconds, 0.006, self.paused[1], tol=0.003)
+
     def standoff(self, place):
         _, pos = self._camera_pose()
         return float((place.point - pos) @ self.steer.heading)
@@ -131,7 +139,7 @@ class UnknownColonScene(CameraColonScene):
     def hold(self, place, seconds, turn=(0.0, 0.0)):
         if self.hold_at is None or abs(self.steer.s - self.hold_at) > 0.02:
             self.hold_at = self.steer.s
-        self._run(seconds, 0.006, self.hold_at, self._aim(place, turn), tol=0.007)
+        self._run(seconds, 0.006, self.hold_at, None if turn is None else self._aim(place, turn), tol=0.007)
 
     def _target(self, place):
         if place.ring:                                     # look through the middle of a narrowing

@@ -14,7 +14,7 @@ os.environ.setdefault('MUJOCO_GL', 'egl')
 from hybnetic_sim.colon_lesions import WallLocator, wall_point  # noqa: E402
 from hybnetic_sim.colon_scene import Place  # noqa: E402
 from hybnetic_sim.doctor import parse_instruction, parse_reply  # noqa: E402
-from hybnetic_sim.inspect_loop import InspectConfig, Inspector, score  # noqa: E402
+from hybnetic_sim.inspect_loop import Finding, InspectConfig, Inspector, score  # noqa: E402
 from hybnetic_sim.phantom import make_phantom  # noqa: E402
 from hybnetic_sim.spotter import KINDS, Detection, cell_targets, decode, inspection_config  # noqa: E402
 
@@ -44,13 +44,14 @@ class ToyScene:
 
     def __init__(self, items):
         self.lesions = SimpleNamespace(items=[dict(kind=k, s=s) for k, s in items])
-        self.s, self.time, self.min_gap = 0.0, 0.0, {}
+        self.s, self.time, self.min_gap, self.pauses = 0.0, 0.0, {}, 0
 
     def progress(self): return self.s
     def finished(self): return self.s >= 0.25
     def explore(self, dt): self.s, self.time = self.s + 0.01 * dt, self.time + dt
     def hold(self, place, dt, turn=(0.0, 0.0)): self.time, self.turn = self.time + dt, turn
     def standoff(self, place): return place.s - self.s
+    def pause(self, at, dt): self.s, self.time, self.pauses = at, self.time + dt, self.pauses + 1
     def see(self): return np.zeros((4, 4, 3), np.uint8)
     def state(self): return dict(progress=self.s)
     def problem(self): return None
@@ -133,9 +134,9 @@ def test_a_nearer_lesion_is_looked_at_first():
 
 
 def test_a_brief_flicker_is_dismissed_without_asking():
-    class Flicker(ToyScene):                     # there for 4 frames, then gone
+    class Flicker(ToyScene):                     # there for 3 frames, then gone
         def detect(self, image, threshold):
-            return super().detect(image, threshold) if self.time < 4.45 else []
+            return super().detect(image, threshold) if self.time < 4.25 else []
     scene, doc = Flicker([('bump', 0.08)]), Script()
     ins = Inspector(scene, scene, doc, InspectConfig())
     ins.run()
@@ -160,8 +161,50 @@ def test_goes_back_to_where_it_was_seen_best():
     assert f.status == 'confirmed' and f.how == 'best' and doc.asked == ['bump']
 
 
+def test_stops_for_something_seen_in_a_single_frame():
+    class Blink(ToyScene):                       # driving on, it is in view for one frame only
+        def detect(self, image, threshold):
+            return super().detect(image, threshold) if self.pauses or 0.0285 < 0.10 - self.s < 0.0295 else []
+    for frames, asked in ((12, ['bump']), (0, [])):
+        scene, doc = Blink([('bump', 0.10)]), Script('yes')
+        Inspector(scene, scene, doc, InspectConfig(glance_frames=frames)).run()
+        assert doc.asked == asked
+
+
+def test_stops_only_briefly_and_not_again_and_again():
+    class Specks(ToyScene):                      # a false alarm at one place, never there once it has stopped
+        def explore(self, dt):
+            super().explore(dt)
+            self.driving = True
+
+        def pause(self, at, dt):
+            super().pause(at, dt)
+            self.driving = False
+
+        def detect(self, image, threshold):
+            seen = 0 < 0.10 - self.s < 0.075 and self.driving and round(1000 * self.s) % 20 == 0
+            return [Detection('bump', 0.9, 0.10 - self.s, 0, 0.01)] if seen else []
+    scene = Specks([])
+    scene.driving = False
+    ins = Inspector(scene, scene, Script(), InspectConfig())
+    ins.run()
+    assert ins.outcome == 'reached the end' and not ins.findings and scene.pauses == 24
+
+
+def test_looks_again_at_a_dismissed_place_only_when_it_is_seen_clearly():
+    place = Place(0.10, 0.0, 0.02)
+    for score, asked in ((0.9, ['bump']), (0.6, [])):
+        scene, doc = ToyScene([('bump', 0.10)]), Script('yes')
+        det = scene.detect
+        scene.detect = lambda image, threshold: [Detection(d.kind, score, d.u, d.v, d.size) for d in det(image, threshold)]
+        ins = Inspector(scene, scene, doc, InspectConfig())
+        ins.findings = [Finding(place, '', 0.0, status='dismissed') for _ in range(2)]
+        ins.run()
+        assert doc.asked == asked
+
+
 def test_turns_the_nose_when_going_back_is_not_enough():
-    seen = lambda sc: sc.turn[1] > 0 or (0.018 < 0.10 - sc.s < 0.040 and sc.time < 9.0)     # noqa: E731
+    seen = lambda sc: (sc.turn and sc.turn[1] > 0) or (0.018 < 0.10 - sc.s < 0.040 and sc.time < 9.0)     # noqa: E731
     f, _ = _seen_only(seen)
     assert f.status == 'confirmed' and f.how == 'turn'
 
