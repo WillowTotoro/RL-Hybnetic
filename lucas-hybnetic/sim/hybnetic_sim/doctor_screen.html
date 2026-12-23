@@ -34,6 +34,8 @@ header { display: flex; align-items: center; gap: 20px; padding: 10px 16px; back
 #link.on b::before { background: var(--good); }
 #link button { white-space: nowrap; }
 #stop { background: var(--stop); border-color: var(--stop); color: #fff; font-weight: 700; padding: 9px 30px; }
+#real { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 8px 16px; background: var(--ask); border-bottom: 1px solid var(--ask-line); }
+#measured.old { color: var(--stop); font-weight: 600; }
 #banner { padding: 10px 16px; background: var(--stop); color: #fff; font-weight: 600; }
 
 main { display: grid; gap: 12px; padding: 12px; grid-template-columns: minmax(290px, 340px) minmax(0, 1fr) minmax(280px, 24vw); align-items: start; }
@@ -106,6 +108,11 @@ textarea { resize: vertical; min-height: 64px; }
   <button id="pause" disabled>Pause</button>
   <button id="stop" disabled>Stop</button>
 </header>
+<div id="real" hidden>
+  <button id="steer">Let the robot steer</button>
+  <span class="num" id="measured"></span>
+  <span>Stop holds the magnets still. They still pull on the robot. <b>In an emergency, use the emergency stop at the rig.</b></span>
+</div>
 <div id="banner" role="alert" hidden></div>
 
 <main>
@@ -194,24 +201,36 @@ $('#magnets').append(...PLACES.map(([n, place]) => {
 }));
 $('#ask .other div').append(...KINDS.map(k => make('button', { textContent: k[0].toUpperCase() + k.slice(1) })));
 
+// The connection to the real magnets.
+function hybnetic(l) {
+  const up = l.state === 'on' || l.state === 'connecting';
+  $('#link').className = l.state;
+  setText('#link b', `Hybnetic: ${{ on: 'connected', connecting: 'connecting' }[l.state] || 'not connected'}`);
+  setText('#link .soft', l.text);
+  $('#connect').disabled = false;
+  setText('#connect', up ? 'Disconnect' : 'Connect to Hybnetic');
+  $('#real').hidden = l.state !== 'on';
+  $('#steer').disabled = false;
+  setText('#steer', l.in_control ? 'Take back control' : 'Let the robot steer');
+  const old = !l.angles || l.age > 0.5;
+  $('#measured').className = old ? 'old' : '';
+  setText('#measured', !l.angles ? 'No measured magnet angles' : 'Real magnets 1 to 4: ' + l.angles.map(a => `${Math.round(a)}°`).join(', ') +
+    (old ? ` (old, ${l.age.toFixed(1)} s ago)` : ''));
+}
+
 function draw(s) {
   now = s;
   const f = s.frame, held = s.running && s.paused;
   setText('#status', s.paused && s.running ? 'Paused' : s.status);
   $('#pause').disabled = !s.running;
   setText('#pause', s.paused && s.running ? 'Continue' : 'Pause');
-  $('#stop').disabled = !s.running;
   $('#task').hidden = s.running;
   $('#talk').hidden = !s.log.length;
   $('#start').disabled = s.running;
   setText('#start', s.log.length ? 'Start another inspection' : 'Start inspection');
 
-  const l = s.link, up = l.state === 'on' || l.state === 'connecting';
-  $('#link').className = l.state;
-  setText('#link b', `Hybnetic: ${{ on: 'connected', connecting: 'connecting' }[l.state] || 'not connected'}`);
-  setText('#link .soft', l.text);
-  $('#connect').disabled = false;
-  setText('#connect', up ? 'Disconnect' : 'Connect to Hybnetic');
+  $('#stop').disabled = !s.running && s.link.state !== 'on';
+  hybnetic(s.link);
 
   const q = s.question;
   $('#ask').hidden = !q;
@@ -230,14 +249,14 @@ function draw(s) {
   s.log.slice(had).forEach(m => log.append(make('li', { className: m.who, textContent: m.text })));
   if (s.log.length > had) log.scrollTop = log.scrollHeight;
 
-  const list = JSON.stringify(s.findings), box = $('#findings');
+  const list = JSON.stringify([s.findings, !!q]), box = $('#findings');
   if (box.dataset.list !== list) {
     box.dataset.list = list;
     box.replaceChildren(...s.findings.map(x => make('li', { className: x.status },
       make('img', { src: '/picture/' + x.picture, alt: '' }),
       make('div', {}, make('b', { textContent: `${x.number}. ${x.name[0].toUpperCase()}${x.name.slice(1)}` }),
         make('span', { textContent: x.where }), make('br'),
-        make('span', { className: x.status, textContent: STATUS[x.status] || x.status })))));
+        make('span', { className: x.status, textContent: q && x.status === 'unanswered' && x === s.findings.at(-1) ? 'Waiting for your answer' : STATUS[x.status] || x.status })))));
   }
   const ok = s.findings.filter(x => x.status === 'confirmed').length;
   setText('#count', s.findings.length ? `${ok} confirmed` : 'None yet');
@@ -306,10 +325,11 @@ function banner(text) {
 
 const live = new EventSource('/live');
 live.onmessage = e => { banner(''); draw(JSON.parse(e.data)); };
+live.addEventListener('link', e => { if (now) hybnetic(now.link = JSON.parse(e.data)); });
 live.onerror = () => {
   banner('No contact with the robot computer. This picture is not live. Trying again.');
   setText('#status', 'No contact');
-  ['#pause', '#start', '#connect'].forEach(b => $(b).disabled = true);
+  ['#pause', '#start', '#connect', '#steer'].forEach(b => $(b).disabled = true);
 };
 
 let reading;
@@ -323,6 +343,7 @@ $('#text').oninput = () => { clearTimeout(reading); reading = setTimeout(read, 2
 $('#task form').onsubmit = e => { e.preventDefault(); $('#start').disabled = true; post('/task', { text: $('#text').value }); };
 $('#text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#task form').requestSubmit(); } };
 $('#connect').onclick = () => post('/connect', { on: !['on', 'connecting'].includes(now.link.state) });
+$('#steer').onclick = () => post('/steer', { on: !now.link.in_control });
 $('#pause').onclick = () => post('/pause', { on: !now.paused });
 $('#stop').onclick = () => post('/stop').then(r => { if (!r) banner('The stop did not reach the robot computer.'); });
 const answer = text => { if (now.question) post('/answer', { text, number: now.question.number }); };

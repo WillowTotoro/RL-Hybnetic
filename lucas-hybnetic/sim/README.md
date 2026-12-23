@@ -419,7 +419,9 @@ A web page to run the loop above with a real doctor. It needs no extra package a
 - **Pause** and **Stop**. The robot also waits if the page has been closed for 5 s.
 - **Connect to Hybnetic**: a placeholder. It shows "not connected" and sends nothing, because the link to the
   computer with the motor drivers does not exist yet. The real link takes the place of `NoLink` in
-  `doctor_screen.py`. The loop on this page drives only the simulation, connected or not.
+  `doctor_screen.py`, whose docstring lists what it must do. Connecting only shows the measured angles; the
+  robot may turn the magnets only after a second press, "Let the robot steer", and Stop ends that. The loop on
+  this page drives only the simulation, connected or not.
 
 `--host 0.0.0.0` lets a tablet on the same network open it. There is no login, so anyone on that network
 can then command the robot. Reports go to `runs/doctor/`, one folder per task.

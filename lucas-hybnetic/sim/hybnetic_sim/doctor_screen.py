@@ -185,10 +185,17 @@ class NoLink:
 
     state       'off', 'connecting', 'on' or 'failed'
     text        one sentence for the doctor
-    connect(), disconnect()     return at once
-    notify      set by Session; to be called after every change of state or text
+    connect(), disconnect()     return at once. Connecting shows the measured angles and moves nothing.
+    in_control  True while the robot may turn the magnets. Only take_control() sets it. A stop, a lost
+                link or a touch on the lab panel clears it, and nothing sets it again by itself.
+    take_control(), release()
+    stop()      returns at once and works in every state: send no more angles, hold the magnets
+    angles()    (four measured angles in deg, magnets 1 to 4; their age in s), or None
+    notify      set by Session; to be called after every change of state, text or in_control
 
-    Being connected moves nothing by itself: the loop on this page only drives the simulation."""
+    The page never sends angles. That is for the loop, and the loop here only drives the simulation."""
+
+    in_control = False
 
     def __init__(self):
         self.state, self.text, self.notify = 'off', 'Nothing is sent to the magnets.', lambda: None
@@ -201,6 +208,11 @@ class NoLink:
     def disconnect(self):
         self.state, self.text = 'off', 'Nothing is sent to the magnets.'
         self.notify()
+
+    def take_control(self): pass
+    def release(self): pass
+    def stop(self): pass
+    def angles(self): return None
 
 
 # ------------------------------------------------------------------ the session
@@ -255,9 +267,10 @@ class Session:
             return True
 
     def stop(self):
+        self.link.stop()                           # the real magnets first, whatever else is going on
         with self.changed:
             if not self.state['running'] and self.task is None:
-                return False
+                return self.link.state == 'on'
             self.stopping, self.task = True, None
             self.changed.notify_all()
             return True
@@ -268,8 +281,17 @@ class Session:
         self.link.connect() if on else self.link.disconnect()
         return True
 
+    def steer(self, on):
+        """Let the robot turn the real magnets, or take that back."""
+        if self.link.state != 'on':
+            return False
+        self.link.take_control() if on else self.link.release()
+        return True
+
     def _link(self):
-        return dict(state=self.link.state, text=self.link.text)
+        angles = self.link.angles()
+        return dict(state=self.link.state, text=self.link.text, in_control=self.link.in_control,
+                    angles=angles and list(angles[0]), age=angles and angles[1])
 
     def _link_changed(self):
         self._publish(link=self._link())
@@ -453,11 +475,13 @@ def serve(session, host='127.0.0.1', port=8765):
                 while not session.closing:
                     with session.changed:
                         if session.version == seen:
-                            session.changed.wait(2.0)
+                            session.changed.wait(0.2 if session.link.state == 'on' else 2.0)
                         new, seen = session.version != seen, session.version
                         message = session.message
                     # The empty line shows whether the page is still there.
                     self.wfile.write(f'data: {message}\n\n'.encode() if new else b':\n\n')
+                    if session.link.state == 'on':         # the measured angles keep changing, and ageing
+                        self.wfile.write(f'event: link\ndata: {json.dumps(session._link())}\n\n'.encode())
                     self.wfile.flush()
             except OSError:
                 pass
@@ -476,6 +500,7 @@ def serve(session, host='127.0.0.1', port=8765):
                 do = {'/task': lambda: session.start(text), '/understand': lambda: understand(text),
                       '/answer': lambda: session.answer_question(text, body.get('number')),
                       '/pause': lambda: session.pause(body.get('on')), '/stop': session.stop,
+                      '/steer': lambda: session.steer(bool(body.get('on'))),
                       '/connect': lambda: session.connect(bool(body.get('on')))}[self.path]
             except KeyError:
                 return self._send('{}', code=404)

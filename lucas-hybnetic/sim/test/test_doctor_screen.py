@@ -64,8 +64,9 @@ class Page:
     def _listen(self):
         try:
             for line in self.stream:
-                if line.startswith(b'data: {'):
-                    self.state = json.loads(line[6:])
+                new = json.loads(line[6:]) if line.startswith(b'data: {') else {}
+                if 'status' in new:                        # not the small updates of the link
+                    self.state = new
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -185,6 +186,7 @@ def test_connect_button_without_a_link(page):
     p = page([])
     assert p.until(lambda s: 'link' in s)['link']['state'] == 'off'
     assert p.post('/connect', on=False) == 409             # nothing to disconnect
+    assert p.post('/steer', on=True) == 409
     assert p.post('/connect', on=True) == 200
     assert 'not set up yet' in p.until(lambda s: s['link']['state'] == 'failed')['link']['text']
 
@@ -194,9 +196,24 @@ def test_a_link_reports_its_state(page):
         def connect(self):
             self.state, self.text = 'on', 'Motors off.'
             self.notify()
+
+        def take_control(self):
+            self.in_control = True
+            self.notify()
+
+        def stop(self):
+            self.in_control = False
+            self.notify()
+
+        def angles(self): return [1.0, 2.0, 3.0, 4.0], 0.7
     p = page([], link=Link())
     p.post('/connect', on=True)
-    p.until(lambda s: s['link'] == dict(state='on', text='Motors off.'))
+    s = p.until(lambda s: s['link']['state'] == 'on')
+    assert s['link'] == dict(state='on', text='Motors off.', in_control=False, angles=[1.0, 2.0, 3.0, 4.0], age=0.7)
+    assert p.post('/steer', on=True) == 200
+    p.until(lambda s: s['link']['in_control'])
+    assert p.post('/stop') == 200                          # also when no task is running
+    p.until(lambda s: not s['link']['in_control'])
     p.post('/connect', on=False)
     p.until(lambda s: s['link']['state'] == 'off')
 
