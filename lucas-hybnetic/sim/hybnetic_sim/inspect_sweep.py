@@ -58,7 +58,7 @@ def main():
     ap.add_argument('--seeds', type=int, nargs='*', help='these seeds instead')
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--out', default='runs/inspect_sweep')
-    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
     ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
     ap.add_argument('--spotter', help='folder of another spotter network')

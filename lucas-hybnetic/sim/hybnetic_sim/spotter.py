@@ -53,7 +53,8 @@ CLEAR = 9.0                    # m, a fog end so far away that nothing changes
 
 def sample_view(rng, murky=0.15, medium=None):
     """Random wall colour, LED, noise and fluid. medium: 'clear'; 'haze', nothing visible beyond
-    80-200 mm; 'fog', beyond 30-60 mm; 'mix', one of the three; None, fog with chance `murky`, else
+    80-200 mm; 'fog', beyond 30-60 mm; 'milky', beyond 25-60 mm and bright, because the fluid sends
+    the light back; 'mix', one of the first three; None, fog with chance `murky`, else
     haze. The camera only draws it with TipCamera(fog=True). The fluid is grey, brown or red."""
     kelvin = rng.uniform(2700, 6500)
     r, u = rng.random(), rng.random()
@@ -61,12 +62,29 @@ def sample_view(rng, murky=0.15, medium=None):
         medium = 'fog' if r < murky else 'haze'
     elif medium == 'mix':
         medium = MEDIA[int(3 * r)]
-    fog_end = {'clear': CLEAR, 'haze': 0.08 + 0.12 * u, 'fog': 0.03 + 0.03 * u}[medium]
+    fog_end = {'clear': CLEAR, 'haze': 0.08 + 0.12 * u, 'fog': 0.03 + 0.03 * u,
+               'milky': 0.025 + 0.035 * u}[medium]
     wall = colorsys.hsv_to_rgb(rng.uniform(0.97, 1.06) % 1.0, rng.uniform(0.25, 0.55), rng.uniform(0.55, 0.85))
     fogs = ((0.05, 0.05, 0.06), (0.10, 0.09, 0.08), (0.22, 0.08, 0.06))
-    return TipView(wall_rgba=(*wall, 1.0), fog_rgb=fogs[rng.integers(len(fogs))], fog_start=0.2 * fog_end,
+    fog = fogs[rng.integers(len(fogs))]
+    if medium == 'milky':
+        fog = tuple(rng.uniform(0.25, 0.5) * np.array([1.0, 0.95, 0.88]))
+    return TipView(wall_rgba=(*wall, 1.0), fog_rgb=fog, fog_start=0.2 * fog_end,
                    fog_end=fog_end, led_intensity=rng.uniform(0.7, 1.4), led_rgb=led_colour(kelvin),
                    noise_std=rng.uniform(1.0, 6.0), gamma=rng.uniform(1.6, 2.2), extra={'led_kelvin': kelvin})
+
+
+def any_view(rng):
+    """Half of the time what the robot was first trained on, else a fluid that sends the light back:
+    any colour from white over yellow to blood red, sight 15 mm to 20 cm."""
+    if rng.random() < 0.5:
+        return sample_view(rng, medium='mix')
+    view = sample_view(rng, medium='haze')
+    sight = float(np.exp(rng.uniform(math.log(0.015), math.log(0.2))))
+    green = rng.uniform(0.2, 1.0)
+    view.fog_rgb = tuple(rng.uniform(0.08, 0.55) * np.array([1.0, green, green * rng.uniform(0.6, 1.0)]))
+    view.fog_start, view.fog_end = 0.2 * sight, sight
+    return view
 
 
 def label(lesions, cam):
@@ -94,13 +112,14 @@ class PoseSampler:
         t = np.clip(((p - self.a) * ab).sum(1) / (ab * ab).sum(1), 0, 1)
         return np.linalg.norm(self.a + t[:, None] * ab - p, axis=1).min() < self.r + 0.001
 
-    def __call__(self, rng, s):
+    def __call__(self, rng, s, spread=math.radians(14)):
+        """spread: how far the nose usually is off the tube's direction."""
         up = np.array([0.0, 1.0, 0.0])
         while True:
             c, d, side, _ = self.ph._frame(self.ph.route_line('colon')[0], s)
             # The tip sinks, so most poses are low in the bore.
             r, th = self.max_off * math.sqrt(rng.random()), rng.normal(-math.pi / 2, 0.9)
-            yaw, pitch = rng.normal(0, math.radians(14)), rng.normal(math.radians(5), math.radians(14))
+            yaw, pitch = rng.normal(0, spread), rng.normal(math.radians(5), spread)
             axis = math.cos(pitch) * (math.cos(yaw) * d + math.sin(yaw) * side) + math.sin(pitch) * up
             p = c + r * (math.cos(th) * side + math.sin(th) * up) + self.nose * axis
             if self.ph.project('colon', p)[1] < self.ph.r_in - 0.002 and not self._blocked(p):
@@ -171,6 +190,50 @@ def collect(frames, seed, medium='mix', kinds=None):
     return np.stack(imgs[:frames]), np.stack(maps[:frames]), np.array(scene[:frames])
 
 
+def collect_shapes(frames, seed, per_shape=60):
+    """Like collect, but in a new random colon every `per_shape` frames, in any fluid. Also returns
+    where the way ahead is in each picture (opening_net): u, v and how far one can see there, m."""
+    from .colon_shapes import random_shape, use_shape
+    from .sim import YTubeSim
+    rng = np.random.default_rng([seed, 3])
+    imgs, maps, scene, way = [], [], [], []
+    grid, k = (np.arange(SIZE) + 0.5) / SIZE, 0
+    while len(imgs) < frames:
+        shape = random_shape(100_000 + 1000 * seed + k, winding=bool(k % 2))
+        sim = YTubeSim(use_shape(inspection_config(), shape))
+        hide_robot(sim)
+        cam = TipCamera(sim, SIZE, SIZE, fast=True, fog=True)
+        cam.reach = REACH
+        deep = cam._small_renderer()
+        deep.enable_depth_rendering()
+        les, pose = Lesions(sim), PoseSampler(sim, cam)
+        total = pose.ph.route_line('colon')[1][-1]
+        for n in range(per_shape):
+            if n % 6 == 0:
+                cam.view = any_view(rng)
+                les.place(rng, cam.view.wall_rgba[:3])
+            s = rng.uniform(0.02, total - 0.03)
+            if les.items and rng.random() < 0.6:
+                s = les.items[rng.integers(len(les.items))]['s'] - rng.uniform(0.008, 0.055)
+            pose(rng, float(np.clip(s, 0.02, total - 0.03)), math.radians(14 if rng.random() < 0.6 else 35))
+            try:
+                lab = label(les, cam)
+            except IndexError:
+                continue
+            imgs.append(cam.render(rng))
+            maps.append(lab)
+            scene.append(k)
+            cam._update(deep)
+            z = np.minimum(deep.render(), REACH)
+            v, u = np.nonzero(z >= np.percentile(z, 98))
+            way.append((grid[u].mean(), grid[v].mean(), np.percentile(z, 98)))
+        deep.close()
+        cam.close()
+        sim.close()
+        k += 1
+    return tuple(np.array(x[:frames]) for x in (imgs, maps, scene, way))
+
+
 def collect_driven(frames, seed, spotter=None, medium='mix'):
     """Like collect, but from full inspection runs: the views, mistakes included, that the robot
     really gets when it drives with the current network. Training on these removes most false alarms."""
@@ -221,14 +284,14 @@ def cell_targets(maps):
 
 
 # ------------------------------------------------------------------ network
-def build(torch):
+def build(torch, outputs=1 + len(KINDS)):
     nn = torch.nn
 
     def conv(i, o, stride=1, dil=1):
         return nn.Sequential(nn.Conv2d(i, o, 3, stride, dil, dil, bias=False), nn.BatchNorm2d(o), nn.ReLU())
     return nn.Sequential(conv(3, 24, 2), conv(24, 32), conv(32, 64, 2), conv(64, 64), conv(64, 96, 2),
                          conv(96, 96), conv(96, 96, dil=2), conv(96, 96, dil=4), conv(96, 96),
-                         nn.Conv2d(96, 1 + len(KINDS), 1))
+                         nn.Conv2d(96, outputs, 1))
 
 
 def _prep(torch, x):
@@ -369,6 +432,7 @@ def main():
                    help='comma list of lesion kinds to place (default KINDS); e.g. add the held-out '
                         'bleeding,mass for vlm_colon. Label values: 1 + colon_lesions.ALL_KINDS index')
     c.add_argument('--driven', action='store_true', help='take the frames from inspection runs with the current network')
+    c.add_argument('--shapes', action='store_true', help='in random colon shapes and any fluid, for opening_net too')
     c.add_argument('--name', default='colon', help='file prefix: <name>_w<worker>.npz')
     t = sub.add_parser('train')
     t.add_argument('--frames', default='data/colon_frames')
@@ -379,10 +443,14 @@ def main():
     a = ap.parse_args()
     if a.cmd == 'collect':
         kinds = tuple(a.kinds.split(',')) if a.kinds else None
-        x, m, s = collect_driven(a.frames, a.first_seed + 5000 + a.worker, medium=a.medium) if a.driven else \
-            collect(a.frames, a.first_seed + 1000 + a.worker, a.medium, kinds)
+        extra = {}
+        if a.shapes:
+            x, m, s, extra['way'] = collect_shapes(a.frames, a.first_seed + a.worker)
+        else:
+            x, m, s = collect_driven(a.frames, a.first_seed + 5000 + a.worker, medium=a.medium) if a.driven else \
+                collect(a.frames, a.first_seed + 1000 + a.worker, a.medium, kinds)
         Path(a.out).mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s)
+        np.savez_compressed(Path(a.out) / f'{a.name}_w{a.worker}.npz', images=x, maps=m, scene=s, **extra)
         print(f'worker {a.worker}: {len(x)} frames, {np.mean([q.any() for q in m]):.0%} with a lesion in view')
     else:
         train([str(p) for p in Path(a.frames).glob('colon_w*.npz')], a.out, a.epochs, lr=a.lr,

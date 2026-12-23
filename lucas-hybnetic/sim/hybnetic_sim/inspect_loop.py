@@ -436,7 +436,7 @@ def main():
     ap.add_argument('--doctor', choices=('sim', 'ask'), default='sim')
     ap.add_argument('--lesions', type=int, help='how many to place, decoys included (default: random 2-4)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, cable and fluid, no variation')
-    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'mix'), help='what the fluid looks like')
+    ap.add_argument('--medium', default='clear', choices=('clear', 'haze', 'fog', 'milky', 'mix'), help='what the fluid looks like')
     ap.add_argument('--driver', default='map', choices=('map', 'camera'), help='camera: does not know the tube')
     ap.add_argument('--shape', choices=('random', 'winding'), help='another colon for every seed, not the phantom')
     ap.add_argument('--video', action='store_true')

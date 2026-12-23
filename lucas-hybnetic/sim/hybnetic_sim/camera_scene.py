@@ -86,8 +86,8 @@ def nearest_point(rays):
 
 class UnknownColonScene(CameraColonScene):
 
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
+    def __init__(self, world, rng, **kw):
+        super().__init__(world, rng, **kw)
         self.steer = self.by_camera
         self.by_map = None                                 # the known tube is not available
         self.entry_depth, self.zero = self.start, self.steer.s      # the hand put the tip in this far

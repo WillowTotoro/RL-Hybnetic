@@ -3,7 +3,7 @@
     MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --seed 3 --video runs/nav.mp4
     MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --driver camera     # or map, blind
 
-Each look: find the opening ahead (opening.py), turn its image position into a direction, and let
+Each look: find the opening ahead (opening.py, or the trained opening_net.py), turn its image position into a direction, and let
 the magnets pull that way. When a wall or fold hides the opening: pull the string back a little and
 look; if that is not enough, look around with the nose; then go further back. After `max_tries` it
 stops and asks a person.
@@ -33,6 +33,7 @@ from .colon_demo import UP
 from .colon_scene import ColonScene, InspectSteering, World
 from .colon_shapes import random_shape
 from .opening import Opening, OpeningFinder
+from .opening_net import LearnedFinder
 from .spotter import sample_view
 
 
@@ -221,13 +222,13 @@ class BlindNavigator(Navigator):
 class CameraColonScene(ColonScene):
     """ColonScene that explores by camera. fog=True really draws the cloudy or coloured medium."""
 
-    def __init__(self, world, rng, nav=None, navigator=Navigator, fog=True, **kw):
+    def __init__(self, world, rng, nav=None, navigator=Navigator, fog=True, finder=None, **kw):
         super().__init__(world, rng, **kw)
         self.camera.fog = fog
         self.by_map = self.steer
         self.by_camera = CameraSteering(self.sim, head='follow', speed=self.by_map.speed, hand=self.by_map.hand)
         restart(self.by_camera)
-        self.nav = navigator(self, self.by_camera, nav)
+        self.nav = navigator(self, self.by_camera, nav, finder)
 
     def _use(self, steer):
         if self.steer is not steer:
@@ -280,13 +281,14 @@ def fluid_view(rng, fluid='clear', sight=None):
     return view
 
 
-def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None, seconds=150.0,
-            video=None, nav=None):
+def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None,
+            seconds=150.0, video=None, nav=None, finder='cues'):
     """One pass. Everything except `driver` is the same for the same seed.
 
     fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
     unseen: a random colon shape, one per seed, instead of the phantom.
-    winding: a harder one, with only sharp bends to and fro."""
+    winding: a harder one, with only sharp bends to and fro.
+    finder: 'net' (opening_net, trained) or 'cues' (opening, hand-written)."""
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
     view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
@@ -295,7 +297,8 @@ def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=
         scene = ColonScene(world, rng, lesions=lesions, view=view, shape=shape, medium=fluid)
     else:
         scene = CameraColonScene(world, rng, nav, dict(camera=Navigator, blind=BlindNavigator)[driver],
-                                 lesions=lesions, view=view, shape=shape, medium=fluid)
+                                 lesions=lesions, view=view, shape=shape, medium=fluid,
+                                 finder=LearnedFinder() if finder == 'net' else None)
     rec, why, reach, best_t, off, modes = None, 'time limit', 0.0, 0.0, [], {}
     if video:
         from .nav_video import NavVideo
@@ -361,6 +364,7 @@ def main():
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--unseen', action='store_true', help='a random colon shape for each seed, not the phantom')
     ap.add_argument('--winding', action='store_true', help='a random shape with only sharp bends to and fro')
+    ap.add_argument('--finder', choices=('net', 'cues'), default='cues', help='how it finds the way ahead in a picture')
     ap.add_argument('--fluid', choices=FLUIDS, default='clear')
     ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
@@ -369,7 +373,7 @@ def main():
     ap.add_argument('--out', help='write the rows and the summary here (json)')
     a = ap.parse_args()
     kw = dict(driver=a.driver, vary=not a.nominal, sight=a.sight and a.sight / 1e3, fluid=a.fluid, unseen=a.unseen,
-              winding=a.winding, seconds=a.seconds)
+              winding=a.winding, finder=a.finder, seconds=a.seconds)
     if a.runs == 1:
         print(json.dumps(run_one(a.seed, video=a.video, **kw), indent=1))
         return
