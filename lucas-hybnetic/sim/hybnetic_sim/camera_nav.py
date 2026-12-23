@@ -274,16 +274,17 @@ def fluid_view(rng, fluid='clear', sight=None):
     return view
 
 
-def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, lesions=None, seconds=150.0,
+def run_one(seed, driver='camera', vary=True, fluid='clear', sight=None, unseen=False, winding=False, lesions=None, seconds=150.0,
             video=None, nav=None):
     """One pass. Everything except `driver` is the same for the same seed.
 
     fluid: a key of FLUIDS. sight: how far the camera sees through it, m (None: 8-20 cm).
-    unseen: a random colon shape, one per seed, instead of the phantom."""
+    unseen: a random colon shape, one per seed, instead of the phantom.
+    winding: a harder one, with only sharp bends to and fro."""
     rng = np.random.default_rng(seed)
     world = World.sample(rng) if vary else World()
     view = fluid_view(np.random.default_rng([seed, 5]), fluid, sight)
-    shape = random_shape(seed) if unseen else None
+    shape = random_shape(seed, winding=winding) if unseen or winding else None
     if driver == 'map':
         scene = ColonScene(world, rng, lesions=lesions, view=view, shape=shape, medium=fluid)
     else:
@@ -353,6 +354,7 @@ def main():
     ap.add_argument('--runs', type=int, default=1)
     ap.add_argument('--workers', type=int, default=os.cpu_count())
     ap.add_argument('--unseen', action='store_true', help='a random colon shape for each seed, not the phantom')
+    ap.add_argument('--winding', action='store_true', help='a random shape with only sharp bends to and fro')
     ap.add_argument('--fluid', choices=FLUIDS, default='clear')
     ap.add_argument('--sight', type=float, help='mm the camera sees through the fluid (default 80-200)')
     ap.add_argument('--nominal', action='store_true', help='nominal friction, string and fluid, no variation')
@@ -361,7 +363,7 @@ def main():
     ap.add_argument('--out', help='write the rows and the summary here (json)')
     a = ap.parse_args()
     kw = dict(driver=a.driver, vary=not a.nominal, sight=a.sight and a.sight / 1e3, fluid=a.fluid, unseen=a.unseen,
-              seconds=a.seconds)
+              winding=a.winding, seconds=a.seconds)
     if a.runs == 1:
         print(json.dumps(run_one(a.seed, video=a.video, **kw), indent=1))
         return

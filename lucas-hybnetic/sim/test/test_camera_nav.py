@@ -194,6 +194,9 @@ def test_random_shapes_differ_and_stay_free():
         d = s.describe()
         assert _free(s.line, s.bore, 0.006) and d['tightest_bend_mm'] > 25 and min(f[0] for f in s.folds) > 0.02
     assert np.array_equal(random_shape(3).line, shapes[3].line)
+    hard = random_shape(3, winding=True)
+    turns = np.abs(np.diff(hard.headings()[::40]))
+    assert _free(hard.line, hard.bore, 0.006) and turns.sum() / hard.length > 1.2 * np.radians(1000)
 
 
 def test_the_tip_stays_put_when_a_run_starts_in_a_new_shape():

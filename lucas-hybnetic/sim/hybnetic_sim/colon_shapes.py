@@ -44,13 +44,21 @@ class ColonShape:
                     furthest_heading_deg=round(math.degrees(np.abs(h).max())), folds=len(self.folds))
 
 
-def _centreline(rng, length, max_heading):
+def _centreline(rng, length, max_heading, winding=False):
     """Straights and bends in turn, as heading over arc length, with softened starts and ends."""
     n = int(length / STEP)
     k, i = np.zeros(n), int(rng.uniform(0.010, 0.040) / STEP)
     heading = h0 = rng.uniform(-math.radians(45), math.radians(45))
     sign = rng.choice([-1, 1])
     while i < n:
+        if winding:                                        # swing right across to the other side, sharply
+            sign = -np.sign(heading)
+            turn, radius = abs(heading) + math.radians(rng.uniform(50, 90)), rng.uniform(0.028, 0.036)
+            m = int(turn * radius / STEP)
+            k[i:i + m] = sign / radius
+            heading += sign * turn
+            i += m + int(rng.uniform(0.0, 0.020) / STEP)
+            continue
         turn, radius = math.radians(rng.uniform(30, 130)), rng.uniform(0.030, 0.060)
         if abs(heading + sign * turn) > max_heading:
             sign = -sign
@@ -80,12 +88,13 @@ def _free(line, bore, wall):
     return not ((behind < -0.005) & (aside < bore + wall + 0.010) & (i > 0.03)).any()
 
 
-def random_shape(seed, max_heading_deg=135.0, wall=0.006):
-    """`max_heading_deg`: how far the tube may turn from the +Z axis of the magnet head."""
+def random_shape(seed, max_heading_deg=135.0, wall=0.006, winding=False):
+    """`max_heading_deg`: how far the tube may turn from the +Z axis of the magnet head.
+    `winding`: only sharp bends to and fro, 100-180 deg each after the first, 28-36 mm radius."""
     rng = np.random.default_rng([seed, 77])
     bore = rng.uniform(0.0110, 0.0140)
     while True:
-        line = _centreline(rng, rng.uniform(0.25, 0.42), math.radians(max_heading_deg))
+        line = _centreline(rng, rng.uniform(0.25, 0.42), math.radians(max_heading_deg), winding)
         if _free(line, bore, wall):
             break
     length = STEP * (len(line) - 1)
@@ -142,11 +151,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--n', type=int, default=12)
+    ap.add_argument('--winding', action='store_true', help='only sharp bends to and fro')
     ap.add_argument('--out', default='shapes.png')
     a = ap.parse_args()
     tiles = []
     for s in range(a.seed, a.seed + a.n):
-        sh = random_shape(s)
+        sh = random_shape(s, winding=a.winding)
         img = np.full((300, 300, 3), 255, np.uint8)
         q = ((sh.line - 0.5 * (sh.line.min(0) + sh.line.max(0))) * [-740, 740] + 150)[:, ::-1]
         cv2.polylines(img, [np.round(q * 16).astype(np.int32)], False, (222, 170, 160), int(1480 * sh.bore), cv2.LINE_AA, 4)

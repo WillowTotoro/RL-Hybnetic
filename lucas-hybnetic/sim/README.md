@@ -382,7 +382,7 @@ recovers when a wall or fold hides it: pull back a little, look around with the 
 after five tries stop and ask a person.
 
     MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --seed 110 --video runs/nav.mp4
-    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 200 --driver camera   # or map, blind; --murky 1
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 200 --driver camera   # or map, blind
     MUJOCO_GL=egl python -m hybnetic_sim.opening --frames 600                              # the finder alone
 
 It does not use the centreline, the walls or the length (a test blocks access to them while it drives).
@@ -407,13 +407,54 @@ of the tube 25 mm ahead; 5.2 and 14.9 deg in cloudy fluid.
 `CameraColonScene` can replace `ColonScene` in `inspect_loop.Inspector`. Only `explore` is by camera:
 `approach` and `locate` still place lesions with the known tube.
 
-Limits: one colon shape; rigid, clean walls; lesions do not block the tip; no blood on the lens, bubbles,
+Limits: one colon shape here (random shapes: next section); rigid, clean walls; lesions do not block the tip; no blood on the lens, bubbles,
 debris or collapsed tube. The robot cannot tell that it has reached the end. When the nose touches a wall
 the renderer can look through it, which a real camera cannot.
 
 **Fog was never drawn before this.** MuJoCo copies fog settings when a renderer is made, and `TipCamera` set
 them afterwards, so the coloured or cloudy medium of `TipView` had no effect on any earlier picture.
 `TipCamera(fog=True)` draws it. The default is unchanged, so earlier datasets and detectors still match.
+
+## Colon shapes the driver has never seen, and fog (2026-12-23)
+
+`hybnetic_sim/colon_shapes.py` makes a new colon per seed: 25-42 cm long, 22-28 mm bore, bends of 30-60 mm radius
+and 30-130 deg, folds 16-26 mm apart and 2.5-4.5 mm high. These ranges are guesses, not anatomy. The tubes are flat,
+because the magnet head only moves in one plane.
+
+    MUJOCO_GL=egl python -m hybnetic_sim.colon_shapes                                      # draws a sheet of shapes
+    MUJOCO_GL=egl python -m hybnetic_sim.camera_nav --runs 20 --seed 500 --unseen --fluid milky --sight 25   # or --winding
+
+Fluids (`--fluid`): `clear`; `dark` sends no light back; `milky` and `bloody` glow in the LED light, so the way ahead
+is bright instead of dark. The first finder looked only for dark and failed 12 of 12 milky runs. It now has three cues
+(darker, paler, or tinted like the fluid) and uses the clearest one. Still no training.
+
+Runs that reached the end, 20 shapes per column, not used while tuning (seeds 500-519, and 700-719 with `--winding`, a
+harder set with only sharp bends to and fro: 28-36 mm radius, 100-180 deg each after the first). Every row of a column has
+the same shapes. Magnet, string, friction and lighting vary too. No run left the tube or crashed the simulation.
+
+| Driver, fluid, sight | Random shapes | Winding shapes |
+|---|---|---|
+| Tip camera, clear, 8-20 cm | 20 of 20 | 19 of 20 |
+| Tip camera, dark, 25 mm | 20 of 20 | not run |
+| Tip camera, milky, 40 mm | 20 of 20 | not run |
+| Tip camera, milky, 25 mm | 20 of 20 | 20 of 20 |
+| Tip camera, milky, 15 mm | 20 of 20 | not run |
+| Tip camera, bloody, 25 mm | 16 of 20; 4 stopped and asked | 17 of 20; 2 asked, 1 stuck |
+| No camera | 17 of 20 | 12 of 20 |
+| Known centreline | 20 of 20 | not run |
+
+**The first set is too easy to show what the camera adds**: pulled on in the direction it was moving, the tip follows
+the walls through most of it (17 of 20). The winding set was made after seeing that. On its 20 shapes the camera in clear
+fluid got through 7 where driving without it got stuck, and never the other way round (sign test p = 0.016).
+Bloody fluid at 25 mm is not solved. In the four failures of the first set the fluid was often close to the wall in
+colour, so the opening does not stand out. That is a likely cause, not a proven one. 20 of 20 still allows a true
+failure rate of up to 14% (95%, one-sided).
+
+Limits, on top of those above: flat shapes in guessed ranges, fog of one even colour (no clots, flow or lens smears),
+tip position, direction and roll from the simulator. The full inspection loop does not use this driver yet.
+
+`_settle` in `colon_scene.py`: in a new shape the magnet field is ramped up over 0.6 s while the string is held.
+Switching it on at once threw the tip out of the entry in some shapes.
 
 ## Full inspection loop in the colon (2026-12-22)
 
