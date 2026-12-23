@@ -445,6 +445,13 @@ software and does not replace an emergency stop.
     python -m hybnetic_sim.hybnetic_link --seconds 600           # motors-off test of the network
     PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -q test/test_hybnetic_link.py
 
+ROS 2 Jazzy has no packages for Ubuntu 22.04, which SRL runs. There it goes into a conda environment of its
+own, which changes nothing else on that computer (tested with Python 3.12 on another machine, not yet on SRL):
+
+    conda create -n hybnetic -c robostack-jazzy -c conda-forge --override-channels python=3.12 pip ros-jazzy-ros-base python-can
+    conda activate hybnetic                                      # instead of the `source` line above
+    pip install -r requirements.txt torch
+
 `hybnetic_link.py` sends four magnet angles to the motor program that already runs on the other computer.
 Nothing is added there. **It has not been used with the real drives.**
 

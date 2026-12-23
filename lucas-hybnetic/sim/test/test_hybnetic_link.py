@@ -240,7 +240,12 @@ def steering():
     wait(link.port.motors_ready)
     link.take_control()
     wait(lambda: link.in_control or link.asking is None)
-    assert link.in_control, link.text
+    why = link.text
+    if not link.in_control:
+        link.disconnect()
+        wait(lambda: link.state == 'off')
+        time.sleep(0.3)                                     # its thread ends
+    assert link.in_control, why
     return link
 
 
